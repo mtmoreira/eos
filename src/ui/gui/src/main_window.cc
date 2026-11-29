@@ -1,20 +1,30 @@
-// gui: the Elaboration main window (Qt only).
+// gui: the EOS main window (Qt only).
 #include "main_window.h"
 
-#include <QApplication>
 #include <QAbstractItemView>
+#include <QAction>
+#include <QApplication>
 #include <QCheckBox>
 #include <QCloseEvent>
 #include <QColor>
 #include <QCompleter>
+#include <QFile>
+#include <QFileDialog>
 #include <QHBoxLayout>
+#include <QInputDialog>
 #include <QKeyEvent>
+#include <QKeySequence>
 #include <QLabel>
 #include <QLineEdit>
+#include <QMenu>
+#include <QMenuBar>
 #include <QPlainTextEdit>
 #include <QPushButton>
 #include <QSplitter>
+#include <QStatusBar>
 #include <QStringListModel>
+#include <QTabWidget>
+#include <QTableWidget>
 #include <QTextCharFormat>
 #include <QTextCursor>
 #include <QVBoxLayout>
@@ -25,57 +35,185 @@
 #include <vector>
 
 #include "eos/ui/gui.h"
+#include "eos/ui/issues.h"
 #include "block_diagram.h"
-#include "center_view.h"
 #include "hierarchy_browser.h"
+#include "panel_text.h"
 #include "panels_view.h"
+#include "physical_view.h"
+#include "schematic_view.h"
 
 namespace eos::ui {
 
 namespace {
 
-// The right panels' tab indices, in PanelsView's construction
-// order (panels_view.cc), which the tabText test pins: 0 Issues,
-// 1 Sources, 2 Results, 3 Timing, 4 Clocks, 5 Opt log,
-// 6 Messages, 7 Signoff. Every ShowTab argument in this file
-// uses these constants, so inserting a tab updates one list
-// here instead of leaving stale literals behind (full-flow
-// GUI unit F11).
-const int kIssuesTab = 0;
-const int kSourcesTab = 1;
-const int kResultsTab = 2;
-const int kTimingTab = 3;
-const int kClocksTab = 4;
-const int kOptLogTab = 5;
-const int kMessagesTab = 6;
-const int kSignoffTab = 7;
+// The seven subwindow tabs in working order (GUI refactor
+// design section 2.1): 0 Code Editor, 1 Schematic, 2 Layout,
+// 3 Timing Paths, 4 Issues, 5 Reports, 6 Session. Every
+// ShowSubwindow argument in this file uses these constants.
+const int kCodeEditorTab = 0;
+const int kSchematicTab = 1;
+const int kLayoutTab = 2;
+const int kTimingPathsTab = 3;
+const int kIssuesTab = 4;
+const int kReportsTab = 5;
+const int kSessionTab = 6;
+
+// The transitional right column's tabs, in PanelsView's
+// construction order: 0 Clocks, 1 Signoff.
+const int kClocksTab = 0;
+const int kSignoffTab = 1;
+
+// The dock's tabs: 0 Console, 1 Log, 2 Inspector.
+const int kConsoleDock = 0;
+const int kLogDock = 1;
+const int kInspectorDock = 2;
 
 // The stepper's twelve steps in flow order (full-flow GUI
-// unit F11; ECO appended by unit F9, the one addition F11
-// section 12 item 1 left to it): the three original steps,
-// then one per stage with a step contract, spelled as the
-// stage bar spells them, with GDS export from its contract's
-// comment. ECO sits last: the list is state order, not
-// script order (the demo runs its ECO commands mid-flow; see
-// the F9 design, section 6.1).
+// unit F11; ECO appended by unit F9): the three original
+// steps, then one per stage with a step contract, spelled as
+// the stage bar spelled them, with GDS export from its
+// contract's comment. ECO sits last: the list is state order,
+// not script order (the demo runs its ECO commands mid-flow;
+// see the F9 design, section 6.1).
 const char* kStepNames[12] = {"Read",    "Elaborate", "Generic synth",
                               "Synthesis", "Floorplan", "Place",
                               "CTS",     "Route",     "Extract",
                               "Finish",  "GDS export", "ECO"};
-// The tab each of the first three stepper steps shows: Read
-// shows Sources, Elaborate shows Issues (the default landing
-// view after Elaborate), Generic synth shows Opt log. The
-// later steps replicate their stage buttons' clicks instead
-// (see the stepper construction below).
-const int kStepTabs[3] = {kSourcesTab, kIssuesTab, kOptLogTab};
-const char* kLaterStages[10] = {"Synthesis", "Floorplan", "Place",
-                                "CTS",       "Route",    "Extract",
-                                "Finish",    "STA",      "ECO",
-                                "Signoff"};
 
 std::string StepText(const char* name, StepStatus status) {
   return std::string(name) +
          (status == StepStatus::kDone ? ": Done" : ": Pending");
+}
+
+// The issues tab label: "Issues" when there is nothing to
+// count, else the nonzero counts in severity order, so the
+// counts are always visible on the tab itself. (The pre-U1
+// PanelsView Issues tab label, unchanged.)
+std::string IssuesTabText(const IssuesModel& issues) {
+  const int errors = issues.ErrorCount();
+  const int warnings = issues.WarningCount();
+  const int infos = issues.InfoCount();
+  if (errors == 0 && warnings == 0 && infos == 0) return "Issues";
+  std::string text = "Issues (";
+  bool first = true;
+  auto add = [&](int count, const char* word) {
+    if (count == 0) return;
+    if (!first) text += ", ";
+    first = false;
+    text += std::to_string(count);
+    text += " ";
+    text += word;
+    if (count != 1) text += "s";
+  };
+  add(errors, "error");
+  add(warnings, "warning");
+  add(infos, "info");
+  text += ")";
+  return text;
+}
+
+// The issues header: the counts plus what was checked, so the
+// empty state states what was checked. When no design is
+// elaborated the model is not loaded, and the header says so.
+std::string IssuesHeaderText(const IssuesModel& issues) {
+  if (!issues.Loaded()) {
+    return "No elaborated design yet. Run eos::elaborate to check "
+           "the design.";
+  }
+  const int errors = issues.ErrorCount();
+  const int warnings = issues.WarningCount();
+  const int infos = issues.InfoCount();
+  std::string text;
+  if (errors == 0 && warnings == 0 && infos == 0) {
+    text = "No issues. ";
+  } else {
+    text = std::to_string(errors) + " error" +
+           (errors == 1 ? "" : "s") + ", " + std::to_string(warnings) +
+           " warning" + (warnings == 1 ? "" : "s") + ", " +
+           std::to_string(infos) + " info. ";
+  }
+  text += "Checked: " + issues.Checked() + " (" + issues.Netlist() +
+          " netlist).";
+  return text;
+}
+
+// The content signature of the issues model: the checked list,
+// the netlist, and every issue's fields. A refresh whose
+// signature matches the table's skips the rebuild, so the row
+// selection survives.
+std::string IssuesSignature(const IssuesModel& issues) {
+  std::string signature = issues.Checked();
+  signature += "|";
+  signature += issues.Netlist();
+  for (const GuiIssue& issue : issues.Issues()) {
+    signature += "|";
+    signature += issue.severity;
+    signature += ",";
+    signature += issue.code;
+    signature += ",";
+    signature += issue.module;
+    signature += ",";
+    signature += issue.path;
+    signature += ",";
+    signature += issue.target;
+    signature += ",";
+    signature += issue.file;
+    signature += ",";
+    signature += std::to_string(issue.line);
+    signature += ",";
+    signature += issue.message;
+  }
+  return signature;
+}
+
+std::string IssueSourceText(const GuiIssue& issue) {
+  if (issue.file.empty()) return "(no location)";
+  if (issue.line == 0) return issue.file;
+  return issue.file + ":" + std::to_string(issue.line);
+}
+
+// The Session tab's transitional host (until U9): the
+// checkpoint state and which stage records the session holds,
+// read from the step contracts and the models' Loaded states.
+std::string RenderSessionHost(const SessionView& view) {
+  std::string out = "Checkpoint: ";
+  out += view.CheckpointName().empty() ? "none" : view.CheckpointName();
+  out += "\n\nStage records:\n";
+  const auto line = [&out](const char* name, bool present) {
+    out += "  ";
+    out += name;
+    out += present ? ": recorded\n" : ": not recorded\n";
+  };
+  line("Read", view.ReadStep() == StepStatus::kDone);
+  line("Elaborate", view.ElaborateStep() == StepStatus::kDone);
+  line("Generic synth", view.GenericStep() == StepStatus::kDone);
+  line("Synthesis", view.SynthesisStep() == StepStatus::kDone);
+  line("Floorplan", view.Floorplan().Loaded());
+  line("Place", view.Placement().Loaded());
+  line("CTS", view.Cts().Loaded());
+  line("Route", view.Route().Loaded());
+  line("Extract", view.Extract().Loaded());
+  line("Finish", view.Finish().Loaded());
+  line("GDS export", view.Gds().Loaded());
+  line("ECO", view.Eco().Loaded());
+  line("Signoff", view.Signoff().Loaded());
+  return out;
+}
+
+// Finds the longest hierarchy path appearing in `line`,
+// walking the tree from `node`; empty when the line names no
+// block in the tree.
+void LongestPathInLine(const HierarchyNode& node, const std::string& line,
+                       std::string* best) {
+  if (!node.path.empty() &&
+      line.find(node.path) != std::string::npos &&
+      node.path.size() > best->size()) {
+    *best = node.path;
+  }
+  for (const HierarchyNode& child : node.children) {
+    LongestPathInLine(child, line, best);
+  }
 }
 
 }  // namespace
@@ -85,212 +223,57 @@ MainWindow::MainWindow(SessionView& view, QWidget* parent)
   auto* root = new QWidget(this);
   auto* layout = new QVBoxLayout(root);
 
-  // Stage bar: Elaboration active, later stages greyed placeholders.
-  // Floorplan is a button, not a label: it stays disabled until a
-  // floorplan is loaded, and its text carries the error count
-  // while any elaboration error exists (backend finding 1).
-  // Synthesis is a button too: it stays disabled until
-  // elaboration is done, and shows the Results tab's synthesis
-  // section. Place is a button too: it stays disabled until a
-  // placement is loaded, and shows the placement canvas.
-  // CTS is a button too: it stays disabled until a CTS run is
-  // recorded, and shows the Clocks tab. Route is a button too:
-  // it stays disabled until a route run is recorded, and shows
-  // the routing canvas. Signoff is a button
-  // too: it stays disabled until signoff verdicts are loaded,
-  // and shows the Signoff tab.
-  // Elaboration, Floorplan, and Place are flat buttons, not labels: the
-  // user switches the center between the hierarchy views and
-  // the floorplan or placement canvas there. The other later stages stay
-  // greyed labels until their units land.
-  auto* stages = new QWidget(root);
-  auto* stages_layout = new QHBoxLayout(stages);
-  elaboration_button_ = new QPushButton("Elaboration", stages);
-  elaboration_button_->setFlat(true);
-  elaboration_button_->setStyleSheet("font-weight: bold;");
-  stages_layout->addWidget(elaboration_button_);
-  connect(elaboration_button_, &QPushButton::clicked, [this]() {
-    view_.ShowFloorplan(false);
-    view_.ShowPlacement(false);
-    view_.ShowRoute(false);
-    view_.ShowGds(false);
-    Refresh();
-  });
-  for (const char* stage : kLaterStages) {
-    if (std::string(stage) == "Synthesis") {
-      synthesis_button_ = new QPushButton(stage, stages);
-      synthesis_button_->setFlat(true);
-      synthesis_button_->setEnabled(false);
-      stages_layout->addWidget(synthesis_button_);
-      connect(synthesis_button_, &QPushButton::clicked, [this]() {
-        // PanelsView is created below; clicks only happen after
-        // construction, so it is set by then.
-        panels_->ShowTab(kResultsTab);
-        Refresh();
-      });
-      continue;
-    }
-    if (std::string(stage) == "Floorplan") {
-      floorplan_button_ = new QPushButton(stage, stages);
-      floorplan_button_->setFlat(true);
-      floorplan_button_->setEnabled(false);
-      stages_layout->addWidget(floorplan_button_);
-      connect(floorplan_button_, &QPushButton::clicked, [this]() {
-        view_.ShowPlacement(false);
-        view_.ShowRoute(false);
-        view_.ShowGds(false);
-        view_.ShowFloorplan(true);
-        Refresh();
-      });
-      continue;
-    }
-    if (std::string(stage) == "Place") {
-      placement_button_ = new QPushButton(stage, stages);
-      placement_button_->setFlat(true);
-      placement_button_->setEnabled(false);
-      stages_layout->addWidget(placement_button_);
-      connect(placement_button_, &QPushButton::clicked, [this]() {
-        view_.ShowFloorplan(false);
-        view_.ShowRoute(false);
-        view_.ShowGds(false);
-        view_.ShowPlacement(true);
-        Refresh();
-      });
-      continue;
-    }
-    if (std::string(stage) == "CTS") {
-      cts_button_ = new QPushButton(stage, stages);
-      cts_button_->setFlat(true);
-      cts_button_->setEnabled(false);
-      stages_layout->addWidget(cts_button_);
-      connect(cts_button_, &QPushButton::clicked, [this]() {
-        // PanelsView is created below; clicks only happen after
-        // construction, so it is set by then.
-        view_.ShowRoute(false);
-        view_.ShowGds(false);
-        panels_->ShowTab(kClocksTab);
-        Refresh();
-      });
-      continue;
-    }
-    if (std::string(stage) == "Route") {
-      route_button_ = new QPushButton(stage, stages);
-      route_button_->setFlat(true);
-      route_button_->setEnabled(false);
-      stages_layout->addWidget(route_button_);
-      connect(route_button_, &QPushButton::clicked, [this]() {
-        view_.ShowFloorplan(false);
-        view_.ShowPlacement(false);
-        view_.ShowGds(false);
-        view_.ShowRoute(true);
-        Refresh();
-      });
-      continue;
-    }
-    if (std::string(stage) == "Extract") {
-      extract_button_ = new QPushButton(stage, stages);
-      extract_button_->setFlat(true);
-      extract_button_->setEnabled(false);
-      stages_layout->addWidget(extract_button_);
-      connect(extract_button_, &QPushButton::clicked, [this]() {
-        // PanelsView is created below; clicks only happen after
-        // construction, so it is set by then.
-        view_.ShowRoute(false);
-        view_.ShowGds(false);
-        panels_->ShowTab(kTimingTab);
-        Refresh();
-      });
-      continue;
-    }
-    if (std::string(stage) == "ECO") {
-      eco_button_ = new QPushButton(stage, stages);
-      eco_button_->setFlat(true);
-      eco_button_->setEnabled(false);
-      stages_layout->addWidget(eco_button_);
-      connect(eco_button_, &QPushButton::clicked, [this]() {
-        // PanelsView is created below; clicks only happen after
-        // construction, so it is set by then.
-        view_.ShowRoute(false);
-        view_.ShowGds(false);
-        panels_->ShowTab(kTimingTab);
-        Refresh();
-      });
-      continue;
-    }
-    if (std::string(stage) == "Finish") {
-      finish_button_ = new QPushButton(stage, stages);
-      finish_button_->setFlat(true);
-      finish_button_->setEnabled(false);
-      stages_layout->addWidget(finish_button_);
-      connect(finish_button_, &QPushButton::clicked, [this]() {
-        view_.ShowFloorplan(false);
-        view_.ShowPlacement(false);
-        view_.ShowRoute(false);
-        view_.ShowGds(true);
-        Refresh();
-      });
-      continue;
-    }
-    if (std::string(stage) == "Signoff") {
-      signoff_button_ = new QPushButton(stage, stages);
-      signoff_button_->setFlat(true);
-      signoff_button_->setEnabled(false);
-      stages_layout->addWidget(signoff_button_);
-      connect(signoff_button_, &QPushButton::clicked, [this]() {
-        // PanelsView is created below; clicks only happen after
-        // construction, so it is set by then.
-        panels_->ShowTab(kSignoffTab);
-        Refresh();
-      });
-      continue;
-    }
-    auto* label = new QLabel(stage, stages);
-    label->setEnabled(false);
-    stages_layout->addWidget(label);
-  }
-  stages_layout->addStretch();
-  layout->addWidget(stages);
+  BuildMenus();
 
   // Stepper: flow progress, state as text from the step
-  // contracts. The first three steps show their outputs in
-  // the right panels (Read shows Sources, Elaborate shows
-  // Issues, Generic synth shows the Opt log); every later
-  // step's click replicates its stage button's click exactly
-  // (same tab or canvas, same center-flag clearing), and
-  // refreshes the window. Step buttons are always enabled:
-  // state is carried by the text, not by gating.
+  // contracts. A step click takes the user to the surface the
+  // retired stage bar's button showed (GUI refactor U1): the
+  // first three steps show their outputs (Read the Code
+  // Editor's Sources host, Elaborate the Issues tab, Generic
+  // synth the Reports tab's Opt log), Synthesis shows
+  // Reports, CTS shows the right column's Clocks tab, Extract
+  // and ECO show Timing Paths, and the canvas steps activate
+  // the Layout tab with the same center flags their stage
+  // buttons set. Step buttons are always enabled: state is
+  // carried by the text, not by gating. The row leaves the
+  // window in U10, when the Analysis Summary checklist lands
+  // rendering the identical contracts (ruling Q1).
   auto* stepper = new QWidget(root);
   auto* stepper_layout = new QHBoxLayout(stepper);
   for (int i = 0; i < 12; ++i) {
     step_buttons_[i] = new QPushButton(kStepNames[i], stepper);
     stepper_layout->addWidget(step_buttons_[i]);
     connect(step_buttons_[i], &QPushButton::clicked, [this, i]() {
-      // PanelsView is created below; clicks only happen after
-      // construction, so it is set by then.
+      // The tab widgets are created below; clicks only happen
+      // after construction, so they are set by then.
       switch (i) {
-        case 0:
-        case 1:
-        case 2:
-          panels_->ShowTab(kStepTabs[i]);
+        case 0:  // Read
+          ShowSubwindow(kCodeEditorTab);
+          break;
+        case 1:  // Elaborate
+          ShowSubwindow(kIssuesTab);
+          break;
+        case 2:  // Generic synth
+          ShowSubwindow(kReportsTab);
           break;
         case 3:  // Synthesis
-          panels_->ShowTab(kResultsTab);
+          ShowSubwindow(kReportsTab);
           break;
         case 4:  // Floorplan
           view_.ShowPlacement(false);
           view_.ShowRoute(false);
           view_.ShowGds(false);
           view_.ShowFloorplan(true);
+          ShowSubwindow(kLayoutTab);
           break;
         case 5:  // Place
           view_.ShowFloorplan(false);
           view_.ShowRoute(false);
           view_.ShowGds(false);
           view_.ShowPlacement(true);
+          ShowSubwindow(kLayoutTab);
           break;
         case 6:  // CTS
-          view_.ShowRoute(false);
-          view_.ShowGds(false);
           panels_->ShowTab(kClocksTab);
           break;
         case 7:  // Route
@@ -298,11 +281,10 @@ MainWindow::MainWindow(SessionView& view, QWidget* parent)
           view_.ShowPlacement(false);
           view_.ShowGds(false);
           view_.ShowRoute(true);
+          ShowSubwindow(kLayoutTab);
           break;
         case 8:  // Extract
-          view_.ShowRoute(false);
-          view_.ShowGds(false);
-          panels_->ShowTab(kTimingTab);
+          ShowSubwindow(kTimingPathsTab);
           break;
         case 9:   // Finish
         case 10:  // GDS export
@@ -310,11 +292,10 @@ MainWindow::MainWindow(SessionView& view, QWidget* parent)
           view_.ShowPlacement(false);
           view_.ShowRoute(false);
           view_.ShowGds(true);
+          ShowSubwindow(kLayoutTab);
           break;
         case 11:  // ECO
-          view_.ShowRoute(false);
-          view_.ShowGds(false);
-          panels_->ShowTab(kTimingTab);
+          ShowSubwindow(kTimingPathsTab);
           break;
       }
       Refresh();
@@ -328,57 +309,131 @@ MainWindow::MainWindow(SessionView& view, QWidget* parent)
   stepper_layout->addWidget(checkpoint_label_);
   layout->addWidget(stepper);
 
-  // Center row: hierarchy browser left, center view center,
-  // right panels right. The browser is U2; the center is the
-  // block diagram for a non-leaf level and the gate-level
-  // schematic for a leaf level, and consumes the browser's
-  // selection. Clicking a block descends into it, and when the
-  // new level is a leaf the center switches to the schematic.
+  // Middle row: hierarchy browser left (the permanent rail),
+  // the seven subwindow tabs center, the transitional right
+  // column (Clocks and Signoff) right. The browser is U2; the
+  // Schematic tab is the block diagram for a non-leaf level
+  // and the gate-level schematic for a leaf level, and
+  // consumes the browser's selection. Clicking a block
+  // descends into it, and when the new level is a leaf the
+  // schematic stack switches to the schematic.
   auto* middle = new QSplitter(root);
+  middle_ = middle;
   browser_ = new HierarchyBrowser(view_, middle);
   browser_->SetSelectionCallback([this]() {
     // Hierarchy navigation shows the hierarchy views: it
-    // clears the floorplan, placement, and route stages, so a click in
-    // the tree never leaves the user on a floorplan,
-    // placement, or routing canvas for a different level.
+    // clears the floorplan, placement, and route stages, so a
+    // click in the tree never leaves the user on a floorplan,
+    // placement, or routing canvas for a different level, and
+    // it activates the Schematic tab those views live in.
     view_.ShowFloorplan(false);
     view_.ShowPlacement(false);
     view_.ShowRoute(false);
     view_.ShowGds(false);
     view_.SetDiagramLevel(view_.SelectedHierarchyPath());
+    ShowSubwindow(kSchematicTab);
     Refresh();
   });
   middle->addWidget(browser_);
-  center_ = new CenterView(view_, middle);
-  center_->SetActionCallback([this]() { Refresh(); });
-  middle->addWidget(center_);
-  // Right panels: issues, sources, results, timing,
-  // optimization log, and messages, rendered from the live
-  // session. An issue click highlights the offending gate in the center
-  // schematic; a schematic breadcrumb click refreshes the
-  // window through the action callback.
+
+  subwindows_ = new QTabWidget(middle);
+  subwindows_->setObjectName("subwindows");
+  // Code Editor tab: the transitional Sources host (the same
+  // RenderSources text, read-only) until U3 lands the editor.
+  sources_host_ = new QPlainTextEdit(subwindows_);
+  sources_host_->setReadOnly(true);
+  subwindows_->addTab(sources_host_, "Code Editor");
+  schematic_view_ = new SchematicView(view_, subwindows_);
+  schematic_view_->SetActionCallback([this]() { Refresh(); });
+  subwindows_->addTab(schematic_view_, "Schematic");
+  physical_view_ = new PhysicalView(view_, subwindows_);
+  subwindows_->addTab(physical_view_, "Layout");
+  // Timing Paths tab: the transitional Timing host (the same
+  // rendered content, including its Extraction and ECO
+  // sections) until U5 restructures it.
+  timing_host_ = new QPlainTextEdit(subwindows_);
+  timing_host_->setReadOnly(true);
+  subwindows_->addTab(timing_host_, "Timing Paths");
+  // Issues tab: the header and table that were PanelsView's
+  // Issues tab, with identical rendering. Clicking a row
+  // locates the issue through PanelsView::LocateIssue: the
+  // instance is selected in the hierarchy and the offending
+  // gate is highlighted in the schematic.
+  auto* issues_tab = new QWidget(subwindows_);
+  auto* issues_layout = new QVBoxLayout(issues_tab);
+  issues_header_ = new QLabel(issues_tab);
+  issues_header_->setWordWrap(true);
+  issues_layout->addWidget(issues_header_);
+  issues_table_ = new QTableWidget(issues_tab);
+  issues_table_->setColumnCount(6);
+  issues_table_->setHorizontalHeaderLabels(
+      {"Severity", "Code", "Message", "Source", "Instance path",
+       "Module"});
+  issues_table_->setEditTriggers(QTableWidget::NoEditTriggers);
+  issues_table_->setSelectionBehavior(QTableWidget::SelectRows);
+  issues_table_->setSelectionMode(QTableWidget::SingleSelection);
+  issues_layout->addWidget(issues_table_, 1);
+  subwindows_->addTab(issues_tab, "Issues");
+  connect(issues_table_, &QTableWidget::cellClicked,
+          [this](int row, int) {
+            const std::vector<GuiIssue>& issues = view_.Issues().Issues();
+            if (row < 0 ||
+                row >= static_cast<int>(issues.size())) {
+              return;
+            }
+            panels_->LocateIssue(issues[row].path, issues[row].target);
+          });
+  // Reports tab: the transitional Results and Opt log hosts
+  // in a vertical splitter, until U8 restructures them as
+  // report entries.
+  auto* reports_split = new QSplitter(Qt::Vertical, subwindows_);
+  results_host_ = new QPlainTextEdit(reports_split);
+  results_host_->setReadOnly(true);
+  optlog_host_ = new QPlainTextEdit(reports_split);
+  optlog_host_->setReadOnly(true);
+  reports_split->addWidget(results_host_);
+  reports_split->addWidget(optlog_host_);
+  subwindows_->addTab(reports_split, "Reports");
+  // Session tab: the transitional session host until U9.
+  session_host_ = new QPlainTextEdit(subwindows_);
+  session_host_->setReadOnly(true);
+  subwindows_->addTab(session_host_, "Session");
+  middle->addWidget(subwindows_);
+  // Right column: the Clocks and Signoff panels, hosted
+  // transitionally until they move to the Analysis window
+  // (U10/U11). An issue click highlights the offending gate
+  // in the center schematic; a schematic breadcrumb click
+  // refreshes the window through the action callback.
   panels_ = new PanelsView(view_, middle);
-  panels_->SetActionCallback([this]() { Refresh(); });
-  panels_->SetHighlightGateCallback(
-      [this](const std::string& target) { center_->HighlightGate(target); });
+  panels_->SetActionCallback([this]() {
+    ShowSubwindow(kSchematicTab);
+    Refresh();
+  });
+  panels_->SetHighlightGateCallback([this](const std::string& target) {
+    schematic_view_->HighlightGate(target);
+  });
   middle->addWidget(panels_);
+  middle->setStretchFactor(1, 1);
   layout->addWidget(middle, 1);
 
-  // Bottom row: the console (transcript plus entry) on the
-  // left, and the single log window on the right, showing all
-  // engine output beside the CLI instead of scattered across
-  // tabs. The console entry takes one registry command per
-  // Return, dispatches it through the session, and refreshes
-  // the window, so each effect is visible live; a pasted
-  // submission holding several commands runs each in turn, and
-  // the transcript shows every command with its outcome. The
-  // entry takes registry commands only, not Tcl; the terminal
-  // REPL keeps full Tcl. Up and down cycle the entry's own
-  // command history; Tab completes the registry command name,
-  // with a popup when several names match.
-  auto* bottom = new QSplitter(root);
-  bottom->setMinimumHeight(180);
-  auto* console_side = new QWidget(bottom);
+  // Bottom dock: Console, Log, and Inspector tabs. The
+  // console entry takes one registry command per Return,
+  // dispatches it through the session, and refreshes the
+  // window, so each effect is visible live; a pasted
+  // submission holding several commands runs each in turn,
+  // and the transcript shows every command with its outcome.
+  // The entry takes registry commands only, not Tcl; the
+  // terminal REPL keeps full Tcl. Up and down cycle the
+  // entry's own command history; Tab completes the registry
+  // command name, with a popup when several names match. The
+  // Log tab is the single log window: all engine output and
+  // the dispatch messages (the pre-U1 Messages panel merged
+  // here in U1), severity-filtered. Clicking a log line that
+  // names a block selects that block.
+  dock_ = new QTabWidget(root);
+  dock_->setObjectName("dock");
+  dock_->setMinimumHeight(180);
+  auto* console_side = new QWidget(dock_);
   auto* console_layout = new QVBoxLayout(console_side);
   console_ = new QPlainTextEdit(console_side);
   console_->setReadOnly(true);
@@ -402,8 +457,8 @@ MainWindow::MainWindow(SessionView& view, QWidget* parent)
     }
   });
   console_layout->addWidget(entry_);
-  bottom->addWidget(console_side);
-  auto* log_side = new QWidget(bottom);
+  dock_->addTab(console_side, "Console");
+  auto* log_side = new QWidget(dock_);
   auto* log_layout = new QVBoxLayout(log_side);
   auto* log_header = new QWidget(log_side);
   auto* log_header_layout = new QHBoxLayout(log_header);
@@ -430,13 +485,127 @@ MainWindow::MainWindow(SessionView& view, QWidget* parent)
   log_layout->addWidget(log_header);
   log_ = new QPlainTextEdit(log_side);
   log_->setReadOnly(true);
+  connect(log_, &QPlainTextEdit::cursorPositionChanged, [this]() {
+    SelectBlockNamedInLogLine();
+  });
   log_layout->addWidget(log_, 1);
-  bottom->addWidget(log_side);
-  layout->addWidget(bottom);
+  dock_->addTab(log_side, "Log");
+  inspector_ = new QPlainTextEdit(dock_);
+  inspector_->setReadOnly(true);
+  dock_->addTab(inspector_, "Inspector");
+  layout->addWidget(dock_);
+
+  status_label_ = new QLabel(this);
+  statusBar()->addWidget(status_label_, 1);
 
   setCentralWidget(root);
   setWindowTitle("EOS Elaboration");
   Refresh();
+}
+
+void MainWindow::BuildMenus() {
+  QMenu* file_menu = menuBar()->addMenu("File");
+  auto* checkpoint_action = new QAction("Checkpoint...", this);
+  connect(checkpoint_action, &QAction::triggered, [this]() {
+    bool ok = false;
+    const QString path = QInputDialog::getText(
+        this, "Checkpoint", "Checkpoint path:", QLineEdit::Normal,
+        QString::fromStdString(view_.CheckpointName()), &ok);
+    if (!ok || path.isEmpty()) return;
+    view_.Dispatch("checkpoint", {path.toStdString()});
+    Refresh();
+  });
+  file_menu->addAction(checkpoint_action);
+  auto* restore_action = new QAction("Restore...", this);
+  connect(restore_action, &QAction::triggered, [this]() {
+    bool ok = false;
+    const QString path = QInputDialog::getText(
+        this, "Restore", "Checkpoint path:", QLineEdit::Normal,
+        QString::fromStdString(view_.CheckpointName()), &ok);
+    if (!ok || path.isEmpty()) return;
+    view_.Dispatch("restore", {path.toStdString()});
+    Refresh();
+  });
+  file_menu->addAction(restore_action);
+  auto* export_log_action = new QAction("Export Log...", this);
+  connect(export_log_action, &QAction::triggered, [this]() {
+    const QString path = QFileDialog::getSaveFileName(
+        this, "Export Log", QString(), "Log files (*.log);;All files (*)");
+    if (path.isEmpty()) return;
+    QFile file(path);
+    if (!file.open(QIODevice::WriteOnly | QIODevice::Text)) return;
+    file.write(log_->toPlainText().toUtf8());
+  });
+  file_menu->addAction(export_log_action);
+  file_menu->addSeparator();
+  auto* close_action = new QAction("Close", this);
+  connect(close_action, &QAction::triggered, [this]() { close(); });
+  file_menu->addAction(close_action);
+
+  QMenu* edit_menu = menuBar()->addMenu("Edit");
+  // Find: until U2 lands the Find dialog, the action focuses
+  // the dock Log's search box, which is the search the window
+  // has. The menu label is the honest one-word name; U2
+  // re-points the same action at the dialog.
+  auto* find_action = new QAction("Find", this);
+  find_action->setShortcut(QKeySequence::Find);
+  connect(find_action, &QAction::triggered, [this]() {
+    ShowDockTab(kLogDock);
+    log_search_->setFocus();
+    log_search_->selectAll();
+  });
+  edit_menu->addAction(find_action);
+
+  QMenu* view_menu = menuBar()->addMenu("View");
+  toggle_rail_action_ = new QAction("Hierarchy Browser", this);
+  toggle_rail_action_->setCheckable(true);
+  toggle_rail_action_->setChecked(true);
+  connect(toggle_rail_action_, &QAction::triggered, [this](bool checked) {
+    browser_->setVisible(checked);
+  });
+  view_menu->addAction(toggle_rail_action_);
+  toggle_dock_action_ = new QAction("Dock", this);
+  toggle_dock_action_->setCheckable(true);
+  toggle_dock_action_->setChecked(true);
+  connect(toggle_dock_action_, &QAction::triggered, [this](bool checked) {
+    dock_->setVisible(checked);
+  });
+  view_menu->addAction(toggle_dock_action_);
+
+  QMenu* window_menu = menuBar()->addMenu("Window");
+  const char* names[7] = {"Code Editor", "Schematic", "Layout",
+                          "Timing Paths", "Issues",    "Reports",
+                          "Session"};
+  for (int i = 0; i < 7; ++i) {
+    auto* action = new QAction(names[i], this);
+    connect(action, &QAction::triggered, [this, i]() {
+      if (i == kSchematicTab) {
+        // The Schematic action is the hierarchy home: it
+        // clears the physical center flags, as the retired
+        // Elaboration stage button did, so the schematic
+        // stack shows the current level's diagram.
+        view_.ShowFloorplan(false);
+        view_.ShowPlacement(false);
+        view_.ShowRoute(false);
+        view_.ShowGds(false);
+      }
+      ShowSubwindow(i);
+      Refresh();
+    });
+    window_menu->addAction(action);
+  }
+}
+
+void MainWindow::ShowSubwindow(int index) {
+  if (subwindows_ == nullptr) return;
+  if (index < 0 || index >= subwindows_->count()) return;
+  subwindows_->setCurrentIndex(index);
+}
+
+void MainWindow::ShowDockTab(int index) {
+  if (dock_ == nullptr) return;
+  if (index < 0 || index >= dock_->count()) return;
+  dock_->setCurrentIndex(index);
 }
 
 void MainWindow::ShowAgain() {
@@ -445,36 +614,22 @@ void MainWindow::ShowAgain() {
   activateWindow();
 }
 
-// Test seams (see main_window.h): defined here, where the full
-// PanelsView and QPushButton types are visible.
-int MainWindow::CurrentTab() const { return panels_->currentIndex(); }
+// Test seams (see main_window.h): defined here, where the
+// full tab widget types are visible.
+int MainWindow::CurrentTab() const { return subwindows_->currentIndex(); }
 
-bool MainWindow::SynthesisEnabled() const {
-  return synthesis_button_ != nullptr && synthesis_button_->isEnabled();
+int MainWindow::CurrentRightTab() const {
+  return panels_->currentIndex();
 }
 
-bool MainWindow::CtsEnabled() const {
-  return cts_button_ != nullptr && cts_button_->isEnabled();
+int MainWindow::CurrentDockTab() const { return dock_->currentIndex(); }
+
+std::string MainWindow::StatusText() const {
+  return status_label_->text().toStdString();
 }
 
-bool MainWindow::RouteEnabled() const {
-  return route_button_ != nullptr && route_button_->isEnabled();
-}
-
-bool MainWindow::ExtractEnabled() const {
-  return extract_button_ != nullptr && extract_button_->isEnabled();
-}
-
-bool MainWindow::EcoEnabled() const {
-  return eco_button_ != nullptr && eco_button_->isEnabled();
-}
-
-bool MainWindow::FinishEnabled() const {
-  return finish_button_ != nullptr && finish_button_->isEnabled();
-}
-
-bool MainWindow::SignoffEnabled() const {
-  return signoff_button_ != nullptr && signoff_button_->isEnabled();
+std::string MainWindow::InspectorText() const {
+  return inspector_->toPlainText().toStdString();
 }
 
 void MainWindow::NoteStdinClosed() {
@@ -550,37 +705,42 @@ void MainWindow::Refresh() {
   // surface, once: the destination is consumed here, so a
   // later refresh never yanks the user back to a tab they
   // already left. The tab and center flags are set before the
-  // refreshes below render them.
+  // refreshes below render them. Destinations name subwindow
+  // tabs since U1 (the stage bar's retirement): synthesis
+  // results live in Reports, the clock network in the right
+  // column's Clocks tab, signoff in its Signoff tab.
   switch (view_.TakeNavigation()) {
     case SessionView::ResultDestination::kNone:
       break;
     case SessionView::ResultDestination::kIssues:
-      panels_->ShowTab(kIssuesTab);
+      ShowSubwindow(kIssuesTab);
       break;
     case SessionView::ResultDestination::kSources:
-      panels_->ShowTab(kSourcesTab);
+      ShowSubwindow(kCodeEditorTab);
       break;
     case SessionView::ResultDestination::kResults:
     case SessionView::ResultDestination::kSynthesis:
-      panels_->ShowTab(kResultsTab);
+      ShowSubwindow(kReportsTab);
       break;
     case SessionView::ResultDestination::kTiming:
-      panels_->ShowTab(kTimingTab);
+      ShowSubwindow(kTimingPathsTab);
       break;
     case SessionView::ResultDestination::kClocks:
       panels_->ShowTab(kClocksTab);
       break;
     case SessionView::ResultDestination::kOptLog:
-      panels_->ShowTab(kOptLogTab);
+      ShowSubwindow(kReportsTab);
       break;
     case SessionView::ResultDestination::kSignoff:
       panels_->ShowTab(kSignoffTab);
       break;
     case SessionView::ResultDestination::kCenter:
+      ShowSubwindow(kLayoutTab);
       view_.ShowFloorplan(false);
       view_.ShowPlacement(false);
       break;
     case SessionView::ResultDestination::kGds:
+      ShowSubwindow(kLayoutTab);
       view_.ShowFloorplan(false);
       view_.ShowPlacement(false);
       view_.ShowRoute(false);
@@ -603,10 +763,27 @@ void MainWindow::Refresh() {
   view_.RefreshGds();
   view_.RefreshSignoff();
   view_.RefreshLog();
+  view_.RefreshInspector();
   browser_->Refresh();
-  center_->Refresh();
+  schematic_view_->Refresh();
+  physical_view_->Refresh();
+  // floorplan and place ask for no navigation destination
+  // (their center flags predate the tab structure): when a
+  // physical canvas newly shows, take the user to the Layout
+  // tab, once per raising, like a destination would.
+  const bool physical_showing = physical_view_->ShowingFloorplan() ||
+                                physical_view_->ShowingPlacement() ||
+                                physical_view_->ShowingRoute() ||
+                                physical_view_->ShowingGds();
+  if (physical_showing && !physical_was_showing_) {
+    ShowSubwindow(kLayoutTab);
+  }
+  physical_was_showing_ = physical_showing;
   panels_->Refresh();
   RefreshSteps();
+  RefreshIssues();
+  RefreshHosts();
+  RefreshStatusBar();
   RefreshConsole();
   RefreshLogWindow();
 }
@@ -625,88 +802,72 @@ void MainWindow::RefreshSteps() {
   checkpoint_label_->setText(QString::fromStdString(
       checkpoint.empty() ? "Checkpoint: none"
                          : "Checkpoint: " + checkpoint));
-  // The stage buttons show which center view is active: bold
-  // for the one showing, normal for the others. Floorplan stays
-  // disabled until a floorplan is loaded, and its label carries
-  // the error count while any elaboration error exists.
-  // Synthesis stays disabled until elaboration is done, and
-  // stays enabled once it is: the flag comes from the live
-  // session record, so a later refresh never disables it while
-  // the design is still elaborated. Place stays disabled until
-  // a placement is loaded.
-  if (synthesis_button_ != nullptr) {
-    synthesis_button_->setEnabled(view_.ElaborateStep() ==
-                                 StepStatus::kDone);
+}
+
+void MainWindow::RefreshIssues() {
+  const IssuesModel& issues = view_.Issues();
+  issues_header_->setText(
+      QString::fromStdString(IssuesHeaderText(issues)));
+  subwindows_->setTabText(
+      kIssuesTab, QString::fromStdString(IssuesTabText(issues)));
+  const std::string signature = IssuesSignature(issues);
+  if (signature == issues_signature_) return;
+  issues_signature_ = signature;
+  issues_table_->setRowCount(
+      static_cast<int>(issues.Issues().size()));
+  int row = 0;
+  for (const GuiIssue& issue : issues.Issues()) {
+    issues_table_->setItem(
+        row, 0, new QTableWidgetItem(QString::fromStdString(
+                     issue.severity)));
+    issues_table_->setItem(
+        row, 1, new QTableWidgetItem(QString::fromStdString(issue.code)));
+    issues_table_->setItem(
+        row, 2,
+        new QTableWidgetItem(QString::fromStdString(issue.message)));
+    issues_table_->setItem(
+        row, 3,
+        new QTableWidgetItem(
+            QString::fromStdString(IssueSourceText(issue))));
+    issues_table_->setItem(
+        row, 4,
+        new QTableWidgetItem(QString::fromStdString(
+            IssuesModel::DisplayPath(issue))));
+    issues_table_->setItem(
+        row, 5,
+        new QTableWidgetItem(QString::fromStdString(issue.module)));
+    ++row;
   }
-  if (elaboration_button_ != nullptr) {
-    elaboration_button_->setStyleSheet(
-        view_.ShowingFloorplan() || view_.ShowingPlacement()
-            ? ""
-            : "font-weight: bold;");
+}
+
+void MainWindow::RefreshHosts() {
+  const PanelsModel& panels = view_.Panels();
+  sources_host_->setPlainText(
+      QString::fromStdString(RenderSourcesText(panels)));
+  results_host_->setPlainText(
+      QString::fromStdString(RenderResultsText(panels)));
+  optlog_host_->setPlainText(
+      QString::fromStdString(RenderOptLogText(panels)));
+  timing_host_->setPlainText(QString::fromStdString(
+      RenderTimingText(view_.Timing()) +
+      RenderExtractText(view_.Extract()) +
+      RenderEcoText(view_.Eco())));
+  session_host_->setPlainText(
+      QString::fromStdString(RenderSessionHost(view_)));
+  inspector_->setPlainText(
+      QString::fromStdString(view_.Inspector().Text()));
+}
+
+void MainWindow::RefreshStatusBar() {
+  std::string text = view_.Inspector().Summary();
+  if (text.empty()) text = "No selection";
+  const IssuesModel& issues = view_.Issues();
+  text += " | " + std::to_string(issues.ErrorCount()) + " errors, " +
+          std::to_string(issues.WarningCount()) + " warnings";
+  if (!view_.Timing().Scenes().empty()) {
+    text += " | scenario " + view_.Timing().Scenes().front().scene;
   }
-  if (floorplan_button_ != nullptr) {
-    const int errors = view_.Issues().ErrorCount();
-    floorplan_button_->setText(QString::fromStdString(
-        errors > 0 ? "Floorplan (" + std::to_string(errors) + " errors)"
-                   : "Floorplan"));
-    floorplan_button_->setEnabled(view_.Floorplan().Loaded());
-    floorplan_button_->setStyleSheet(
-        view_.ShowingFloorplan() ? "font-weight: bold;" : "");
-  }
-  if (placement_button_ != nullptr) {
-    placement_button_->setEnabled(view_.Placement().Loaded());
-    placement_button_->setStyleSheet(
-        view_.ShowingPlacement() ? "font-weight: bold;" : "");
-  }
-  // CTS stays disabled until a CTS run is recorded, and stays
-  // enabled once it is: the flag comes from the live model,
-  // so a later refresh never disables it while the record is
-  // still loaded.
-  if (cts_button_ != nullptr) {
-    cts_button_->setEnabled(view_.Cts().Loaded());
-  }
-  // Route stays disabled until a route run is recorded, and
-  // stays enabled once it is: the flag comes from the live
-  // model, so a later refresh never disables it while the
-  // record is still loaded. It is bold while the routing
-  // canvas is showing, following the placement button's
-  // pattern.
-  if (route_button_ != nullptr) {
-    route_button_->setEnabled(view_.Route().Loaded());
-    route_button_->setStyleSheet(
-        view_.ShowingRoute() ? "font-weight: bold;" : "");
-  }
-  // Extract stays disabled until an extract run is recorded,
-  // and stays enabled once it is: the flag comes from the
-  // live model, so a later refresh never disables it while
-  // the record is still loaded.
-  if (extract_button_ != nullptr) {
-    extract_button_->setEnabled(view_.Extract().Loaded());
-  }
-  // ECO stays disabled until an ECO run is recorded, and
-  // stays enabled once it is: the flag comes from the live
-  // model, so a later refresh never disables it while the
-  // record is still loaded.
-  if (eco_button_ != nullptr) {
-    eco_button_->setEnabled(view_.Eco().Loaded());
-  }
-  // Finish stays disabled until a finish run is recorded,
-  // and stays enabled once it is: the flag comes from the
-  // live model, so a later refresh never disables it while
-  // the record is still loaded. It is bold while the GDS
-  // canvas is showing, following the route button's pattern.
-  if (finish_button_ != nullptr) {
-    finish_button_->setEnabled(view_.Finish().Loaded());
-    finish_button_->setStyleSheet(
-        view_.ShowingGds() ? "font-weight: bold;" : "");
-  }
-  // Signoff stays disabled until verdicts are loaded, and stays
-  // enabled once they are: the flag comes from the live model,
-  // so a later refresh never disables it while the verdicts are
-  // still loaded.
-  if (signoff_button_ != nullptr) {
-    signoff_button_->setEnabled(view_.Signoff().Loaded());
-  }
+  status_label_->setText(QString::fromStdString(text));
 }
 
 void MainWindow::RefreshConsole() {
@@ -732,6 +893,7 @@ void MainWindow::SubmitEntry() {
 }
 
 void MainWindow::RefreshLogWindow() {
+  log_rendering_ = true;
   const std::vector<SessionView::LogEntry>& log = view_.Log();
   if (log_filters_dirty_) {
     log_filters_dirty_ = false;
@@ -743,6 +905,7 @@ void MainWindow::RefreshLogWindow() {
     if (!LogSeverityEnabled(entry.severity)) continue;
     AppendLogLine(entry);
   }
+  log_rendering_ = false;
 }
 
 void MainWindow::AppendLogLine(const SessionView::LogEntry& entry) {
@@ -777,6 +940,19 @@ void MainWindow::FindNextLogMatch() {
   cursor.movePosition(QTextCursor::Start);
   log_->setTextCursor(cursor);
   log_->find(needle);
+}
+
+void MainWindow::SelectBlockNamedInLogLine() {
+  if (log_rendering_) return;
+  const HierarchyNode* root = view_.Hierarchy().Root();
+  if (root == nullptr) return;
+  QTextCursor cursor = log_->textCursor();
+  cursor.select(QTextCursor::LineUnderCursor);
+  const std::string line = cursor.selectedText().toStdString();
+  std::string best;
+  LongestPathInLine(*root, line, &best);
+  if (best.empty()) return;
+  if (view_.SelectHierarchyPath(best)) Refresh();
 }
 
 }  // namespace eos::ui

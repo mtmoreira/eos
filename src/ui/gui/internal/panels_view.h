@@ -1,16 +1,19 @@
 // gui: the right panels widget (internal, Qt only).
 //
-// Built only when Qt6 is found at configure time. The widget is
-// thin over the PanelsModel, the IssuesModel, the TimingModel,
-// the SignoffModel, and the dispatch message log: it renders
-// seven tabs (Issues, Sources, Results, Timing, Opt log,
-// Messages, Signoff) and keeps no panel state of its own,
-// except the issues table's content signature (so a refresh
-// that changes nothing keeps the table, and the row selection,
-// as it is). The schematic is not a tab here: it lives in the
-// center panel when the diagram level is a leaf. Like the rest
-// of this module, the widget uses plain callbacks, never Qt
-// signals, so no Q_OBJECT here and no moc step is needed.
+// Built only when Qt6 is found at configure time. Since GUI
+// refactor U1 the widget is the main window's transitional
+// right column: it renders two tabs (Clocks, Signoff) from
+// the ClockNetwork, Cts, Signoff, Finish, and Gds models,
+// until those tabs move to the Analysis window (U10/U11) and
+// the widget is deleted. The other six tabs of the pre-U1
+// widget moved: Issues, Sources, Results, Timing, and Opt log
+// to the subwindow tabs as transitional hosts, Messages into
+// the dock Log (design section 4). The widget also still owns
+// LocateIssue, the issue-location path the Issues subwindow's
+// table drives. The schematic is not a tab here: it lives in
+// the center panel when the diagram level is a leaf. Like the
+// rest of this module, the widget uses plain callbacks, never
+// Qt signals, so no Q_OBJECT here and no moc step is needed.
 #ifndef EOS_UI_GUI_PANELS_VIEW_H_
 #define EOS_UI_GUI_PANELS_VIEW_H_
 
@@ -19,9 +22,7 @@
 #include <functional>
 #include <string>
 
-class QLabel;
 class QPlainTextEdit;
-class QTableWidget;
 
 namespace eos::ui {
 
@@ -31,15 +32,12 @@ class PanelsView : public QTabWidget {
  public:
   explicit PanelsView(SessionView& view, QWidget* parent = nullptr);
 
-  // Re-renders all seven tabs from the models and the message
-  // log. Called after any session change, via
-  // MainWindow::Refresh.
+  // Re-renders both tabs from the models. Called after any
+  // session change, via MainWindow::Refresh.
   void Refresh();
 
-  // Shows one tab by index: 0 Issues, 1 Sources, 2 Results,
-  // 3 Timing, 4 Opt log, 5 Messages, 6 Signoff. The stepper maps its steps onto
-  // Issues, Sources, and Opt log, so clicking a step shows
-  // that step's outputs. Out-of-range indexes are ignored.
+  // Shows one tab by index: 0 Clocks, 1 Signoff. Out-of-range
+  // indexes are ignored.
   void ShowTab(int index);
 
   // Locates an issue: selects its instance path in the
@@ -69,22 +67,8 @@ class PanelsView : public QTabWidget {
   }
 
  private:
-  void RefreshIssues();
-  void RefreshMessages();
-
   SessionView& view_;
-  QLabel* issues_header_ = nullptr;
-  QTableWidget* issues_table_ = nullptr;
-  // The issues content the table currently shows, so a
-  // refresh that changes nothing skips the rebuild and keeps
-  // the row selection.
-  std::string issues_signature_;
-  QPlainTextEdit* sources_ = nullptr;
-  QPlainTextEdit* results_ = nullptr;
-  QPlainTextEdit* timing_ = nullptr;
   QPlainTextEdit* clocks_ = nullptr;
-  QPlainTextEdit* optlog_ = nullptr;
-  QPlainTextEdit* messages_ = nullptr;
   QPlainTextEdit* signoff_ = nullptr;
   std::function<void()> on_action_;
   std::function<void(const std::string&)> on_highlight_gate_;
