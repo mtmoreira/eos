@@ -24,12 +24,14 @@
 #include "eos/ui/floorplan.h"
 #include "eos/ui/gds.h"
 #include "eos/ui/hierarchy.h"
+#include "eos/ui/inspector.h"
 #include "eos/ui/issues.h"
 #include "eos/ui/panels.h"
 #include "eos/ui/placement.h"
 #include "eos/ui/registry.h"
 #include "eos/ui/route.h"
 #include "eos/ui/schematic.h"
+#include "eos/ui/selection.h"
 #include "eos/ui/signoff.h"
 #include "eos/ui/timing.h"
 
@@ -126,8 +128,13 @@ class SessionView {
 
   // Selection the block diagram (U3) consumes. Only a path in
   // the model can be selected; Select returns false otherwise.
+  // A successful select also publishes the instance to the
+  // shared SelectionModel (GUI refactor U1): instance
+  // selection is hierarchy selection, so the two never drift.
   bool SelectHierarchyPath(const std::string& path) {
-    return hierarchy_.Select(path);
+    if (!hierarchy_.Select(path)) return false;
+    selection_.SelectInstance(path);
+    return true;
   }
   const std::string& SelectedHierarchyPath() const {
     return hierarchy_.SelectedPath();
@@ -217,7 +224,11 @@ class SessionView {
   // refresh payload reads "<command>: refresh failed:
   // malformed payload"). Successful dispatches record nothing:
   // messages are diagnostics, and the echo log is the
-  // transcript.
+  // transcript. Since GUI refactor U1 there is no separate
+  // Messages panel: the window's Log tab renders the log
+  // entries (see Log), and refresh failures are mirrored
+  // there as error entries; this vector remains the record
+  // the refresh paths append to.
   const std::vector<std::string>& Messages() const { return messages_; }
 
   // Elaboration issues model, refreshed from the live session
@@ -472,6 +483,28 @@ class SessionView {
   // refresh cycle by design.
   void RefreshSignoff();
 
+  // The shared selection (GUI refactor design section 5):
+  // every view publishes the object it selected and consumes
+  // the kinds it can show. Instance publications go through
+  // SelectHierarchyPath, which keeps the hierarchy model's
+  // selection and this model in step; the other kinds are
+  // published by the views that own them (issues, layout,
+  // timing paths) from U2 on. The model is not payload-fed.
+  const SelectionModel& Selection() const { return selection_; }
+  SelectionModel& Selection() { return selection_; }
+
+  // Inspector model, refreshed from the shared selection (see
+  // RefreshInspector). The dock Inspector renders this: the
+  // selected instance's module, ports, and children from the
+  // hierarchy model, or the selection's own fields for the
+  // net, pin, and region kinds.
+  const InspectorModel& Inspector() const { return inspector_; }
+
+  // Rebuilds the inspector model from the current selection
+  // and hierarchy. Runs on every window refresh; the build is
+  // a tree lookup, so it needs no gate of its own.
+  void RefreshInspector();
+
   // Where a just-run command's results live, for the window to
   // navigate to after the command: the panel tab or center view
   // that shows them, or nowhere when the command's results have
@@ -704,6 +737,8 @@ class SessionView {
   // model is loaded.
   std::string gds_key_;
   SignoffModel signoff_;
+  SelectionModel selection_;
+  InspectorModel inspector_;
   // The center view the user last chose: true for the
   // floorplan canvas, false for the hierarchy views. Set by a
   // successful floorplan dispatch and by explicit stage

@@ -1,8 +1,22 @@
-// gui: the Elaboration main window (internal, Qt only).
+// gui: the EOS main window (internal, Qt only).
 //
 // Built only when Qt6 is found at configure time. Widgets talk to
 // the session through SessionView and use plain callbacks, never
 // Qt signals: no Q_OBJECT here, so no moc step is needed.
+//
+// The frame (GUI refactor U1, design sections 2.1 and 4): a menu
+// bar (File, Edit, View, Window); the twelve-step stepper row
+// retained above the center until U10 folds it into the
+// Analysis Summary checklist; a middle splitter with the
+// hierarchy browser as the permanent left rail, the seven
+// subwindow tabs in the center (Code Editor, Schematic, Layout,
+// Timing Paths, Issues, Reports, Session), and the transitional
+// right column (PanelsView's Clocks and Signoff tabs, deleted
+// with PanelsView in U11); a bottom dock with Console, Log, and
+// Inspector tabs; and a status bar. The pre-U1 stage bar is
+// retired: its navigation is subsumed by dispatch-driven
+// auto-navigation to the subwindow tabs, and its enablement
+// facts survive as the SessionView step contracts.
 #ifndef EOS_UI_GUI_MAIN_WINDOW_H_
 #define EOS_UI_GUI_MAIN_WINDOW_H_
 
@@ -14,6 +28,7 @@
 #include "eos/ui/console_entry.h"
 #include "eos/ui/gui.h"
 
+class QAction;
 class QCheckBox;
 class QCloseEvent;
 class QCompleter;
@@ -22,13 +37,15 @@ class QLineEdit;
 class QPlainTextEdit;
 class QPushButton;
 class QStringListModel;
-class QSplitter;
+class QTabWidget;
+class QTableWidget;
 
 namespace eos::ui {
 
-class CenterView;
 class HierarchyBrowser;
 class PanelsView;
+class PhysicalView;
+class SchematicView;
 
 class MainWindow : public QMainWindow {
  public:
@@ -36,12 +53,7 @@ class MainWindow : public QMainWindow {
 
   // Re-reads step state, hierarchy, diagram, schematic, panels,
   // issues, timing, floorplan, placement, and the log into the
-  // widgets. Called after any session change. The center shows
-  // the block diagram for a non-leaf level, the schematic for a
-  // leaf level, the floorplan canvas when the user chose the
-  // floorplan stage and the floorplan model is loaded, and the
-  // placement canvas when the user chose the placement stage
-  // and the placement model is loaded.
+  // widgets. Called after any session change.
   void Refresh();
 
   // Shows a hidden window again (U6): the terminal reopen
@@ -49,20 +61,23 @@ class MainWindow : public QMainWindow {
   // earlier reappears on the same session.
   void ShowAgain();
 
-  // Test seams: the current right-panel tab index and whether
-  // the Synthesis stage button is enabled, for unit tests to
-  // assert auto-navigation without driving the window. Defined
-  // out of line in main_window.cc: the bodies call into
-  // PanelsView and QPushButton, which are only forward-declared
-  // here, so an inline definition would not compile.
+  // Test seams: the current subwindow tab index, the current
+  // right-column tab index, and the current dock tab index,
+  // for unit tests to assert auto-navigation without driving
+  // the window's menus. Defined out of line in main_window.cc:
+  // the bodies call into the tab widgets, which are only
+  // forward-declared here. (The pre-U1 stage-button enablement
+  // seams retired with the stage bar; the enablement facts
+  // are the SessionView step contracts and Loaded() states,
+  // which the tests assert on the view directly.)
   int CurrentTab() const;
-  bool SynthesisEnabled() const;
-  bool CtsEnabled() const;
-  bool RouteEnabled() const;
-  bool ExtractEnabled() const;
-  bool EcoEnabled() const;
-  bool FinishEnabled() const;
-  bool SignoffEnabled() const;
+  int CurrentRightTab() const;
+  int CurrentDockTab() const;
+
+  // The status bar's selection text and the Inspector dock
+  // tab's text, for unit tests.
+  std::string StatusText() const;
+  std::string InspectorText() const;
 
   // Records that the terminal stdin reached EOF (U6). A window
   // hidden with no terminal left cannot be reopened, so in that
@@ -87,7 +102,13 @@ class MainWindow : public QMainWindow {
   bool eventFilter(QObject* watched, QEvent* event) override;
 
  private:
+  void BuildMenus();
+  void ShowSubwindow(int index);
+  void ShowDockTab(int index);
   void RefreshSteps();
+  void RefreshIssues();
+  void RefreshHosts();
+  void RefreshStatusBar();
   void RefreshConsole();
   // Appends the log entries RefreshLog drained since the last
   // render, in severity colors, skipping severities whose
@@ -97,6 +118,12 @@ class MainWindow : public QMainWindow {
   void AppendLogLine(const SessionView::LogEntry& entry);
   bool LogSeverityEnabled(const std::string& severity) const;
   void FindNextLogMatch();
+  // Selects the block the log line under the cursor names, if
+  // any: the longest hierarchy path appearing in the line
+  // wins, so a line naming a parent and a child selects the
+  // child. Publishes through SelectHierarchyPath, so the tree,
+  // the Inspector, and the status bar follow.
+  void SelectBlockNamedInLogLine();
 
   // Submits the console entry text: records it in the entry's
   // history, dispatches it through the session, clears the
@@ -108,29 +135,33 @@ class MainWindow : public QMainWindow {
   SessionView& view_;
   QPushButton* step_buttons_[12];
   QLabel* checkpoint_label_ = nullptr;
-  // Stage buttons: Elaboration shows the hierarchy views,
-  // Floorplan shows the floorplan canvas when a floorplan is
-  // loaded, Place shows the placement canvas when a placement
-  // is loaded. Synthesis shows the Results tab's synthesis
-  // section once elaboration is done; it stays a plain
-  // navigation button, with no bold state. CTS shows the
-  // Clocks tab once a CTS run is recorded. Route shows the
-  // routing canvas once a route run is recorded. Signoff shows the
-  // Signoff tab once verdicts are loaded. The other later
-  // stages stay greyed labels until their units land.
-  QPushButton* elaboration_button_ = nullptr;
-  QPushButton* synthesis_button_ = nullptr;
-  QPushButton* floorplan_button_ = nullptr;
-  QPushButton* placement_button_ = nullptr;
-  QPushButton* cts_button_ = nullptr;
-  QPushButton* route_button_ = nullptr;
-  QPushButton* extract_button_ = nullptr;
-  QPushButton* eco_button_ = nullptr;
-  QPushButton* finish_button_ = nullptr;
-  QPushButton* signoff_button_ = nullptr;
   HierarchyBrowser* browser_ = nullptr;
-  CenterView* center_ = nullptr;
+  SchematicView* schematic_view_ = nullptr;
+  PhysicalView* physical_view_ = nullptr;
   PanelsView* panels_ = nullptr;
+  // The seven subwindow tabs and the three dock tabs.
+  QTabWidget* subwindows_ = nullptr;
+  QTabWidget* dock_ = nullptr;
+  // Transitional hosts (design section 4): the pre-U1 panels'
+  // renderings in their new homes, replaced unit by unit.
+  QPlainTextEdit* sources_host_ = nullptr;
+  QPlainTextEdit* timing_host_ = nullptr;
+  QPlainTextEdit* results_host_ = nullptr;
+  QPlainTextEdit* optlog_host_ = nullptr;
+  // The Issues subwindow's table and header (moved from
+  // PanelsView in U1 with identical rendering).
+  QLabel* issues_header_ = nullptr;
+  QTableWidget* issues_table_ = nullptr;
+  std::string issues_signature_;
+  // The Session subwindow's transitional host: the checkpoint
+  // state and the stage-record presence lines, until U9 builds
+  // the real Session view.
+  QPlainTextEdit* session_host_ = nullptr;
+  QPlainTextEdit* inspector_ = nullptr;
+  QLabel* status_label_ = nullptr;
+  QAction* toggle_rail_action_ = nullptr;
+  QAction* toggle_dock_action_ = nullptr;
+  QWidget* middle_ = nullptr;
   QPlainTextEdit* console_ = nullptr;
   QLineEdit* entry_ = nullptr;
   QCompleter* entry_completer_ = nullptr;
@@ -147,6 +178,16 @@ class MainWindow : public QMainWindow {
   // filters.
   std::size_t log_shown_ = 0;
   bool log_filters_dirty_ = false;
+  // True while RefreshLogWindow renders, so the log's cursor
+  // signal does not mistake a programmatic cursor move for a
+  // user click (see SelectBlockNamedInLogLine).
+  bool log_rendering_ = false;
+  // Whether the Layout stack showed a physical canvas at the
+  // last refresh. floorplan and place dispatches set their
+  // center flags with no navigation destination, so Refresh
+  // activates the Layout tab when a canvas newly shows, and
+  // only then: a later refresh never yanks the user back.
+  bool physical_was_showing_ = false;
   bool stdin_closed_ = false;
 };
 

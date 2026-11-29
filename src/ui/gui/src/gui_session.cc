@@ -183,34 +183,42 @@ std::string TimingKey(const CommandContext& context) {
   return key;
 }
 
-// Records a failed refresh in the Messages tab. The model keeps its
+// Records a failed refresh in the Messages log. The model keeps its
 // last good state (the caller does not clear it): a failed refresh
 // never blanks a panel. A failed query logs "<command>: EOS <diag>:
 // <message>"; a malformed payload logs "<command>: refresh failed:
 // malformed payload". The guarded form is for refreshes whose stage
 // guard already passed: the model can exist, so the failure is
-// never the not-run-yet state and always logs.
+// never the not-run-yet state and always logs. Since GUI refactor
+// U1 the note also lands in the log window's entries as an error
+// line: the Messages panel merged into the dock Log, so a refresh
+// failure is visible where the user reads output. (Dispatch
+// failures already reach the log directly in Dispatch.)
 void NoteRefreshFailure(std::vector<std::string>& messages,
+                        std::vector<SessionView::LogEntry>& log,
                         const std::string& command,
                         const CommandResult& result) {
+  std::string text;
   if (!result.ok) {
-    messages.push_back(command + ": EOS " + DiagName(result.diag) +
-                       ": " + result.message);
-    return;
+    text = command + ": EOS " + DiagName(result.diag) + ": " +
+           result.message;
+  } else {
+    text = command + ": refresh failed: malformed payload";
   }
-  messages.push_back(command + ": refresh failed: malformed payload");
+  messages.push_back(text);
+  log.push_back(SessionView::LogEntry{LogTimestamp(), "error", text});
 }
 
 // The unguarded form, for refreshes with no stage gate (floorplan,
 // placement, signoff, mapped synthesis): a failed query on an
 // empty model is the not-run-yet state and stays silent, while a
 // failed query on a populated model and any malformed payload log.
-void NoteUnguardedRefreshFailure(std::vector<std::string>& messages,
-                                 const std::string& command,
-                                 const CommandResult& result,
-                                 bool model_empty) {
+void NoteUnguardedRefreshFailure(
+    std::vector<std::string>& messages,
+    std::vector<SessionView::LogEntry>& log, const std::string& command,
+    const CommandResult& result, bool model_empty) {
   if (!result.ok && model_empty) return;
-  NoteRefreshFailure(messages, command, result);
+  NoteRefreshFailure(messages, log, command, result);
 }
 
 }  // namespace
@@ -437,13 +445,27 @@ CommandResult SessionView::DispatchEntry(const std::string& line) {
 void SessionView::RefreshHierarchy() {
   if (!context_.synth.elaborated) {
     hierarchy_.Clear();
+    selection_.Clear();
     return;
   }
   const CommandResult result =
       registry_.Dispatch(context_, "synth_hierarchy", {});
   if (!result.ok || !hierarchy_.LoadPayload(result.payload)) {
-    NoteRefreshFailure(messages_, "synth_hierarchy", result);
+    NoteRefreshFailure(messages_, log_, "synth_hierarchy", result);
+    return;
   }
+  // The hierarchy model clears a selection the new tree no
+  // longer contains; the shared selection follows it, so no
+  // view keeps highlighting an instance that is gone.
+  if (!selection_.Empty() &&
+      hierarchy_.Find(selection_.Current().path) == nullptr &&
+      !selection_.Current().path.empty()) {
+    selection_.Clear();
+  }
+}
+
+void SessionView::RefreshInspector() {
+  inspector_.Build(selection_.Current(), hierarchy_);
 }
 
 void SessionView::RefreshDiagram() {
@@ -464,7 +486,7 @@ void SessionView::RefreshDiagram() {
   const CommandResult result =
       registry_.Dispatch(context_, "synth_blocks", {node->module});
   if (!result.ok || !diagram_.LoadPayload(result.payload)) {
-    NoteRefreshFailure(messages_, "synth_blocks", result);
+    NoteRefreshFailure(messages_, log_, "synth_blocks", result);
   }
 }
 
@@ -486,7 +508,7 @@ void SessionView::RefreshSchematic() {
   const CommandResult result =
       registry_.Dispatch(context_, "synth_schematic", {node->module});
   if (!result.ok || !schematic_.LoadPayload(result.payload)) {
-    NoteRefreshFailure(messages_, "synth_schematic", result);
+    NoteRefreshFailure(messages_, log_, "synth_schematic", result);
   }
 }
 
@@ -515,7 +537,7 @@ void SessionView::RefreshPanels() {
   const CommandResult result =
       registry_.Dispatch(context_, "synth_stats", {});
   if (!result.ok || !panels_.live_stats.LoadPayload(result.payload)) {
-    NoteRefreshFailure(messages_, "synth_stats", result);
+    NoteRefreshFailure(messages_, log_, "synth_stats", result);
   }
   // The mapped synthesis record (full-flow GUI unit F1): the
   // query fails fast until synth_map ran, which is the normal
@@ -526,7 +548,7 @@ void SessionView::RefreshPanels() {
       registry_.Dispatch(context_, "synth_summary", {});
   if (!summary.ok ||
       !panels_.mapped_synth.LoadPayload(summary.payload)) {
-    NoteUnguardedRefreshFailure(messages_, "synth_summary", summary,
+    NoteUnguardedRefreshFailure(messages_, log_, "synth_summary", summary,
                                 panels_.mapped_synth.Empty());
   }
 }
@@ -544,7 +566,7 @@ void SessionView::RefreshIssues() {
   const CommandResult result =
       registry_.Dispatch(context_, "synth_issues", {});
   if (!result.ok || !issues_.LoadPayload(result.payload)) {
-    NoteRefreshFailure(messages_, "synth_issues", result);
+    NoteRefreshFailure(messages_, log_, "synth_issues", result);
   }
   issues_key_ = key;
 }
@@ -565,7 +587,7 @@ void SessionView::RefreshTiming() {
   const CommandResult result =
       registry_.Dispatch(context_, "timing_summary", {});
   if (!result.ok || !timing_.LoadPayload(result.payload)) {
-    NoteRefreshFailure(messages_, "timing_summary", result);
+    NoteRefreshFailure(messages_, log_, "timing_summary", result);
   }
   timing_key_ = key;
 }
@@ -574,7 +596,7 @@ void SessionView::RefreshFloorplan() {
   const CommandResult result =
       registry_.Dispatch(context_, "floorplan_summary", {});
   if (!result.ok || !floorplan_.LoadPayload(result.payload)) {
-    NoteUnguardedRefreshFailure(messages_, "floorplan_summary", result,
+    NoteUnguardedRefreshFailure(messages_, log_, "floorplan_summary", result,
                                 floorplan_.Empty());
   }
 }
@@ -583,7 +605,7 @@ void SessionView::RefreshPlacement() {
   const CommandResult result =
       registry_.Dispatch(context_, "place_summary", {});
   if (!result.ok || !placement_.LoadPayload(result.payload)) {
-    NoteUnguardedRefreshFailure(messages_, "place_summary", result,
+    NoteUnguardedRefreshFailure(messages_, log_, "place_summary", result,
                                 placement_.Empty());
   }
 }
@@ -592,7 +614,7 @@ void SessionView::RefreshClockNetwork() {
   const CommandResult result =
       registry_.Dispatch(context_, "clock_network_summary", {});
   if (!result.ok || !clock_network_.LoadPayload(result.payload)) {
-    NoteUnguardedRefreshFailure(messages_, "clock_network_summary",
+    NoteUnguardedRefreshFailure(messages_, log_, "clock_network_summary",
                                 result, !clock_network_.Loaded());
   }
 }
@@ -601,7 +623,7 @@ void SessionView::RefreshCts() {
   const CommandResult result =
       registry_.Dispatch(context_, "cts_summary", {});
   if (!result.ok || !cts_.LoadPayload(result.payload)) {
-    NoteUnguardedRefreshFailure(messages_, "cts_summary", result,
+    NoteUnguardedRefreshFailure(messages_, log_, "cts_summary", result,
                                 cts_.Empty());
   }
 }
@@ -610,7 +632,7 @@ void SessionView::RefreshRoute() {
   const CommandResult result =
       registry_.Dispatch(context_, "route_summary", {});
   if (!result.ok || !route_.LoadPayload(result.payload)) {
-    NoteUnguardedRefreshFailure(messages_, "route_summary", result,
+    NoteUnguardedRefreshFailure(messages_, log_, "route_summary", result,
                                 route_.Empty());
   }
 }
@@ -619,7 +641,7 @@ void SessionView::RefreshExtract() {
   const CommandResult result =
       registry_.Dispatch(context_, "extract_summary", {});
   if (!result.ok || !extract_.LoadPayload(result.payload)) {
-    NoteUnguardedRefreshFailure(messages_, "extract_summary", result,
+    NoteUnguardedRefreshFailure(messages_, log_, "extract_summary", result,
                                 extract_.Empty());
   }
 }
@@ -628,7 +650,7 @@ void SessionView::RefreshEco() {
   const CommandResult result =
       registry_.Dispatch(context_, "eco_summary", {});
   if (!result.ok || !eco_.LoadPayload(result.payload)) {
-    NoteUnguardedRefreshFailure(messages_, "eco_summary", result,
+    NoteUnguardedRefreshFailure(messages_, log_, "eco_summary", result,
                                 eco_.Empty());
   }
 }
@@ -637,7 +659,7 @@ void SessionView::RefreshFinish() {
   const CommandResult result =
       registry_.Dispatch(context_, "finish_summary", {});
   if (!result.ok || !finish_.LoadPayload(result.payload)) {
-    NoteUnguardedRefreshFailure(messages_, "finish_summary", result,
+    NoteUnguardedRefreshFailure(messages_, log_, "finish_summary", result,
                                 finish_.Empty());
   }
 }
@@ -657,7 +679,7 @@ void SessionView::RefreshGds() {
   const CommandResult result =
       registry_.Dispatch(context_, "gds_summary", {});
   if (!result.ok || !gds_.LoadPayload(result.payload)) {
-    NoteUnguardedRefreshFailure(messages_, "gds_summary", result,
+    NoteUnguardedRefreshFailure(messages_, log_, "gds_summary", result,
                                 gds_.Empty());
     return;
   }
@@ -668,7 +690,7 @@ void SessionView::RefreshSignoff() {
   const CommandResult result =
       registry_.Dispatch(context_, "signoff_summary", {});
   if (!result.ok || !signoff_.LoadPayload(result.payload)) {
-    NoteUnguardedRefreshFailure(messages_, "signoff_summary", result,
+    NoteUnguardedRefreshFailure(messages_, log_, "signoff_summary", result,
                                 signoff_.Empty());
   }
 }

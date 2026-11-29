@@ -30,6 +30,12 @@
 #include <cmath>
 
 #include <QApplication>
+#include <QTabWidget>
+#include <QTextCursor>
+#include <QLineEdit>
+#include <QKeyEvent>
+#include <QCheckBox>
+#include <QAction>
 #include <QGraphicsItem>
 #include <QGraphicsLineItem>
 #include <QGraphicsPathItem>
@@ -45,7 +51,9 @@
 #include <QTreeWidget>
 
 #include "block_diagram.h"
-#include "center_view.h"
+#include "panel_text.h"
+#include "physical_view.h"
+#include "schematic_view.h"
 #include "floorplan_diagram.h"
 #include "hierarchy_browser.h"
 #include "main_window.h"
@@ -105,6 +113,9 @@ using eos::ui::SchematicLevels;
 using eos::ui::SchematicModel;
 using eos::ui::SchematicNet;
 using eos::ui::SchematicPoint;
+using eos::ui::InspectorModel;
+using eos::ui::Selection;
+using eos::ui::SelectionModel;
 using eos::ui::SessionView;
 using eos::ui::SignoffDrcFamily;
 using eos::ui::SignoffDrcViolation;
@@ -3108,12 +3119,65 @@ TEST(ConsoleEntry, SplitSegmentsDropsBlanks) {
   EXPECT_EQ(got[0], "eos::ping");
 }
 
+// U1: the SelectionModel publishes one shared selection;
+// every publish replaces the whole record and bumps the
+// revision, and Clear on an empty selection is a no-op.
+TEST(SelectionModel, PublishesAndClearsWithRevision) {
+  SelectionModel model;
+  EXPECT_TRUE(model.Current().Empty());
+  EXPECT_EQ(model.Current().revision, 0u);
+  model.SelectInstance("top/u_mid");
+  EXPECT_EQ(model.Current().kind, Selection::Kind::kInstance);
+  EXPECT_EQ(model.Current().path, "top/u_mid");
+  EXPECT_EQ(model.Current().revision, 1u);
+  model.SelectInstance("top/u_mid");
+  EXPECT_EQ(model.Current().revision, 2u);
+  model.SelectRegion("top/u_mid", 0, 0, 100, 200);
+  EXPECT_EQ(model.Current().kind, Selection::Kind::kIssueRegion);
+  EXPECT_EQ(model.Current().x2, 100);
+  EXPECT_EQ(model.Current().y2, 200);
+  EXPECT_EQ(model.Current().revision, 3u);
+  model.Clear();
+  EXPECT_TRUE(model.Current().Empty());
+  EXPECT_EQ(model.Current().revision, 4u);
+  model.Clear();
+  EXPECT_EQ(model.Current().revision, 4u);
+}
+
+// U1: selecting a hierarchy path in the session publishes
+// the shared selection, and the Inspector renders the
+// selected node's module and ports from the hierarchy.
+TEST(GuiSessionView, InspectorRendersSelectedInstance) {
+  CommandRegistry registry;
+  RegisterHierarchyCommand(registry, kNestedPayload, true);
+  CommandContext context;
+  context.synth.elaborated = true;
+  context.synth.top_cell = "top";
+  SessionView view(registry, context);
+  view.RefreshHierarchy();
+  ASSERT_FALSE(view.Hierarchy().Empty());
+  EXPECT_TRUE(view.Inspector().Empty());
+  ASSERT_TRUE(view.SelectHierarchyPath("top/u_mid"));
+  EXPECT_EQ(view.Selection().Current().kind, Selection::Kind::kInstance);
+  EXPECT_EQ(view.Selection().Current().path, "top/u_mid");
+  view.RefreshInspector();
+  const std::string text = view.Inspector().Text();
+  EXPECT_NE(text.find("Instance top/u_mid"), std::string::npos);
+  EXPECT_NE(text.find("module: mid"), std::string::npos);
+  EXPECT_NE(text.find("ports: a, b, y"), std::string::npos);
+  EXPECT_EQ(view.Inspector().Summary(), "top/u_mid");
+}
+
 #ifdef EOS_GUI_HAVE_QT6
 
 using eos::ui::BlockDiagram;
-using eos::ui::CenterView;
 using eos::ui::MainWindow;
 using eos::ui::PanelsView;
+using eos::ui::PhysicalView;
+using eos::ui::RenderExtractText;
+using eos::ui::RenderResultsText;
+using eos::ui::RenderTimingText;
+using eos::ui::SchematicView;
 using eos::ui::FloorplanDiagram;
 using eos::ui::PlacementDiagram;
 using eos::ui::SchematicDiagram;
@@ -6364,45 +6428,62 @@ std::string AutoNavStepText(MainWindow& window, const std::string& step) {
   return button == nullptr ? std::string() : button->text().toStdString();
 }
 
-TEST(MainWindowAutoNav, ElaborateEnablesAndShowsSynthesisTab) {
+// U1: finds a menu action by its text, for the navigation
+// legs the retired stage buttons used to provide (the Window
+// menu's Schematic action clears the center flags like the
+// Elaboration stage button did).
+QAction* AutoNavActionWithText(MainWindow& window,
+                               const std::string& text) {
+  for (QAction* action : window.findChildren<QAction*>()) {
+    if (action->text().toStdString() == text) return action;
+  }
+  return nullptr;
+}
+
+TEST(MainWindowAutoNav, ElaborateShowsReportsTab) {
   AutoNavView fixture;
   MainWindow window(fixture.view);
-  EXPECT_FALSE(window.SynthesisEnabled());
   EXPECT_EQ(window.CurrentTab(), 0);
   ASSERT_TRUE(fixture.view.Dispatch("elaborate", {}).ok);
   EXPECT_EQ(fixture.view.ElaborateStep(), StepStatus::kDone);
   window.Refresh();
-  EXPECT_TRUE(window.SynthesisEnabled());
-  EXPECT_EQ(window.CurrentTab(), 2);
+  // U1 re-pin: synthesis results live in the Reports
+  // subwindow (the pre-U1 Results panel tab, index 2). The
+  // stage bar's SynthesisEnabled seam retired with the bar;
+  // the enablement fact is the Elaborate step contract above.
+  EXPECT_EQ(window.CurrentTab(), 5);
 }
 
 TEST(MainWindowAutoNav, RunTimingShowsTimingTab) {
   AutoNavView fixture;
   MainWindow window(fixture.view);
+  EXPECT_EQ(window.CurrentTab(), 0);
   ASSERT_TRUE(fixture.view.Dispatch("run_timing", {}).ok);
   window.Refresh();
+  // U1: the Timing Paths subwindow is index 3, as the Timing
+  // panel tab was.
   EXPECT_EQ(window.CurrentTab(), 3);
-  EXPECT_FALSE(window.SynthesisEnabled());
 }
 
-TEST(MainWindowAutoNav, SynthesisButtonShowsResultsTab) {
+TEST(MainWindowAutoNav, SynthesisStepShowsReportsTab) {
   AutoNavView fixture;
   MainWindow window(fixture.view);
   ASSERT_TRUE(fixture.view.Dispatch("elaborate", {}).ok);
   window.Refresh();
-  ASSERT_EQ(window.CurrentTab(), 2);
-  // Move away through the stepper's Read step (Sources tab),
-  // then take the Synthesis stage button back to Results.
-  QPushButton* read = AutoNavButtonWithPrefix(window, "Read");
+  ASSERT_EQ(window.CurrentTab(), 5);
+  // U1 re-pin: the Synthesis stage button retired with the
+  // stage bar; the Synthesis stepper step lands where it
+  // landed. Move away through the stepper's Read step (Code
+  // Editor tab), then take the Synthesis step back to
+  // Reports.
+  QPushButton* read = AutoNavStepButton(window, "Read");
   ASSERT_NE(read, nullptr);
   read->click();
-  EXPECT_EQ(window.CurrentTab(), 1);
-  QPushButton* synthesis =
-      AutoNavButtonWithPrefix(window, "Synthesis");
+  EXPECT_EQ(window.CurrentTab(), 0);
+  QPushButton* synthesis = AutoNavStepButton(window, "Synthesis");
   ASSERT_NE(synthesis, nullptr);
-  EXPECT_TRUE(synthesis->isEnabled());
   synthesis->click();
-  EXPECT_EQ(window.CurrentTab(), 2);
+  EXPECT_EQ(window.CurrentTab(), 5);
 }
 
 // The owner's exact console sequence from the Mac demo
@@ -6412,7 +6493,15 @@ TEST(MainWindowAutoNav, SynthesisButtonShowsResultsTab) {
 // back to Results. Drives the console-entry path
 // (DispatchEntry), not Dispatch, since that is what the GUI
 // console submits.
-TEST(MainWindowAutoNav, ConsoleEntrySequenceEndsOnResults) {
+// The owner's exact console sequence from the Mac demo
+// 2026-11-08: after elaborate the window must end on the
+// synthesis results, and clicking Synthesis from the Opt log
+// must take the user back to them. Drives the console-entry
+// path (DispatchEntry), not Dispatch, since that is what the
+// GUI console submits. U1 re-pin: Results and the Opt log
+// are both hosted by the Reports subwindow (index 5); the
+// Synthesis stage button's leg is the Synthesis step's.
+TEST(MainWindowAutoNav, ConsoleEntrySequenceEndsOnReports) {
   AutoNavView fixture;
   RegisterOkCommand(fixture.registry, "create_scenario");
   RegisterOkCommand(fixture.registry, "read_filelist");
@@ -6434,153 +6523,167 @@ TEST(MainWindowAutoNav, ConsoleEntrySequenceEndsOnResults) {
     ASSERT_TRUE(fixture.view.DispatchEntry(entry).ok) << entry;
     window.Refresh();
   }
-  EXPECT_TRUE(window.SynthesisEnabled());
-  EXPECT_EQ(window.CurrentTab(), 2);
-  // Move away through the stepper's Generic synth step (Opt
-  // log tab), then take the Synthesis stage button back.
-  QPushButton* generic = AutoNavButtonWithPrefix(window, "Generic synth");
+  EXPECT_EQ(fixture.view.ElaborateStep(), StepStatus::kDone);
+  EXPECT_EQ(window.CurrentTab(), 5);
+  // Move away through the stepper's Read step (Code Editor),
+  // then take the Generic synth step to Reports (the Opt log
+  // host), and the Synthesis step stays on Reports.
+  QPushButton* read = AutoNavStepButton(window, "Read");
+  ASSERT_NE(read, nullptr);
+  read->click();
+  EXPECT_EQ(window.CurrentTab(), 0);
+  QPushButton* generic = AutoNavStepButton(window, "Generic synth");
   ASSERT_NE(generic, nullptr);
   generic->click();
   EXPECT_EQ(window.CurrentTab(), 5);
-  QPushButton* synthesis =
-      AutoNavButtonWithPrefix(window, "Synthesis");
+  QPushButton* synthesis = AutoNavStepButton(window, "Synthesis");
   ASSERT_NE(synthesis, nullptr);
-  EXPECT_TRUE(synthesis->isEnabled());
   synthesis->click();
-  EXPECT_EQ(window.CurrentTab(), 2);
+  EXPECT_EQ(window.CurrentTab(), 5);
 }
 TEST(MainWindowAutoNav, SignoffSummaryShowsSignoffTab) {
   AutoNavView fixture;
   MainWindow window(fixture.view);
-  EXPECT_FALSE(window.SignoffEnabled());
+  EXPECT_FALSE(fixture.view.Signoff().Loaded());
   EXPECT_EQ(window.CurrentTab(), 0);
   fixture.signoff_ok = true;
   ASSERT_TRUE(fixture.view.Dispatch("signoff_summary", {}).ok);
   window.Refresh();
-  EXPECT_TRUE(window.SignoffEnabled());
-  EXPECT_EQ(window.CurrentTab(), 7);
+  EXPECT_TRUE(fixture.view.Signoff().Loaded());
+  // U1 re-pin: signoff lives in the right column's Signoff
+  // tab (index 1); the SignoffEnabled seam retired with the
+  // stage bar, its fact is Signoff().Loaded() above.
+  EXPECT_EQ(window.CurrentRightTab(), 1);
 }
 
-TEST(MainWindowAutoNav, SignoffButtonShowsSignoffTab) {
+TEST(MainWindowAutoNav, SignoffStepNavigation) {
   AutoNavView fixture;
   MainWindow window(fixture.view);
   fixture.signoff_ok = true;
   ASSERT_TRUE(fixture.view.Dispatch("signoff_summary", {}).ok);
   window.Refresh();
-  ASSERT_EQ(window.CurrentTab(), 7);
-  // Move away through the stepper's Read step (Sources tab),
-  // then take the Signoff stage button back to Signoff.
-  QPushButton* read = AutoNavButtonWithPrefix(window, "Read");
-  ASSERT_NE(read, nullptr);
-  read->click();
-  EXPECT_EQ(window.CurrentTab(), 1);
-  QPushButton* signoff = AutoNavButtonWithPrefix(window, "Signoff");
-  ASSERT_NE(signoff, nullptr);
-  EXPECT_TRUE(signoff->isEnabled());
-  signoff->click();
-  EXPECT_EQ(window.CurrentTab(), 7);
+  ASSERT_EQ(window.CurrentRightTab(), 1);
+  // U1 re-pin: the Signoff stage button retired with the
+  // stage bar. Move the right column away through the CTS
+  // step (Clocks), then a fresh signoff dispatch takes it
+  // back to Signoff.
+  QPushButton* cts_step = AutoNavStepButton(window, "CTS");
+  ASSERT_NE(cts_step, nullptr);
+  cts_step->click();
+  EXPECT_EQ(window.CurrentRightTab(), 0);
+  ASSERT_TRUE(fixture.view.Dispatch("signoff_summary", {}).ok);
+  window.Refresh();
+  EXPECT_EQ(window.CurrentRightTab(), 1);
 }
 
 // F5: the CTS stage button starts disabled, enables once a
 // run is recorded, a console cts lands on the Clocks tab,
 // and the stage button shows the Clocks tab too.
+// F5: a console cts lands on the Clocks tab, and the CTS
+// step shows the Clocks tab too. U1 re-pin: Clocks is the
+// right column's tab 0 (the stage bar and its CtsEnabled
+// seam are retired; the fact is Cts().Loaded()).
 TEST(MainWindowAutoNav, CtsRunShowsClocksTab) {
   AutoNavView fixture;
   MainWindow window(fixture.view);
-  EXPECT_FALSE(window.CtsEnabled());
+  EXPECT_FALSE(fixture.view.Cts().Loaded());
   EXPECT_EQ(window.CurrentTab(), 0);
+  // Park the right column on Signoff first, so the cts
+  // navigation has somewhere to move from.
+  fixture.signoff_ok = true;
+  ASSERT_TRUE(fixture.view.Dispatch("signoff_summary", {}).ok);
+  window.Refresh();
+  ASSERT_EQ(window.CurrentRightTab(), 1);
   ASSERT_TRUE(fixture.view.Dispatch("cts", {"-clock", "clk"}).ok);
   window.Refresh();
-  EXPECT_TRUE(window.CtsEnabled());
-  EXPECT_EQ(fixture.view.CtsStep(), StepStatus::kDone);
   EXPECT_TRUE(fixture.view.Cts().Loaded());
-  EXPECT_EQ(window.CurrentTab(), 4);
-  // Move away through the stepper's Read step (Sources tab),
-  // then take the CTS stage button back to Clocks.
-  QPushButton* read = AutoNavButtonWithPrefix(window, "Read");
-  ASSERT_NE(read, nullptr);
-  read->click();
-  EXPECT_EQ(window.CurrentTab(), 1);
-  QPushButton* cts_button = AutoNavButtonWithPrefix(window, "CTS");
-  ASSERT_NE(cts_button, nullptr);
-  EXPECT_TRUE(cts_button->isEnabled());
-  cts_button->click();
-  EXPECT_EQ(window.CurrentTab(), 4);
+  EXPECT_EQ(fixture.view.CtsStep(), StepStatus::kDone);
+  EXPECT_EQ(window.CurrentRightTab(), 0);
+  // Move the right column away through a fresh signoff
+  // dispatch, then take the CTS step back to Clocks.
+  ASSERT_TRUE(fixture.view.Dispatch("signoff_summary", {}).ok);
+  window.Refresh();
+  ASSERT_EQ(window.CurrentRightTab(), 1);
+  QPushButton* cts_step = AutoNavStepButton(window, "CTS");
+  ASSERT_NE(cts_step, nullptr);
+  cts_step->click();
+  EXPECT_EQ(window.CurrentRightTab(), 0);
 }
 
 // F6: the Route stage button starts disabled, enables once a
 // run is recorded, a console route lands on the center routing
 // canvas, and the stage button shows the routing canvas too.
+// F6: a console route lands on the center routing canvas
+// (the Layout subwindow), and the Route step shows the
+// routing canvas too. U1 re-pin: the Route stage button and
+// its RouteEnabled seam retired with the stage bar; the
+// Window menu's Schematic action clears the center flags
+// like the Elaboration stage button did.
 TEST(MainWindowAutoNav, RouteRunShowsRouteCanvas) {
   AutoNavView fixture;
   MainWindow window(fixture.view);
-  EXPECT_FALSE(window.RouteEnabled());
+  EXPECT_FALSE(fixture.view.Route().Loaded());
   EXPECT_EQ(window.CurrentTab(), 0);
   ASSERT_TRUE(fixture.view.Dispatch("route", {}).ok);
   window.Refresh();
-  EXPECT_TRUE(window.RouteEnabled());
-  EXPECT_EQ(fixture.view.RouteStep(), StepStatus::kDone);
   EXPECT_TRUE(fixture.view.Route().Loaded());
+  EXPECT_EQ(fixture.view.RouteStep(), StepStatus::kDone);
   EXPECT_TRUE(fixture.view.ShowingRoute());
-  // Move away through the Elaboration stage button (it clears
-  // the center flags), then take the Route stage button back
-  // to the routing canvas.
-  QPushButton* elaboration =
-      AutoNavButtonWithPrefix(window, "Elaboration");
-  ASSERT_NE(elaboration, nullptr);
-  elaboration->click();
+  EXPECT_EQ(window.CurrentTab(), 2);
+  // Move away through the Window menu's Schematic action
+  // (it clears the center flags), then take the Route step
+  // back to the routing canvas.
+  QAction* schematic = AutoNavActionWithText(window, "Schematic");
+  ASSERT_NE(schematic, nullptr);
+  schematic->trigger();
   EXPECT_FALSE(fixture.view.ShowingRoute());
-  QPushButton* route_button = AutoNavButtonWithPrefix(window, "Route");
-  ASSERT_NE(route_button, nullptr);
-  EXPECT_TRUE(route_button->isEnabled());
-  route_button->click();
+  QPushButton* route_step = AutoNavStepButton(window, "Route");
+  ASSERT_NE(route_step, nullptr);
+  route_step->click();
   EXPECT_TRUE(fixture.view.ShowingRoute());
 }
 
-// F7: the Extract stage button starts disabled, enables once
-// a run is recorded, a console extract_parasitics lands on
-// the Timing tab, and the stage button shows the Timing tab
-// too.
+// F7: a console extract_parasitics lands on the Timing
+// Paths subwindow, and the Extract step shows it too. U1
+// re-pin: Timing Paths is subwindow index 3, as the Timing
+// panel tab was; the ExtractEnabled seam retired with the
+// stage bar, its fact is Extract().Loaded().
 TEST(MainWindowAutoNav, ExtractRunShowsTimingTab) {
   AutoNavView fixture;
   MainWindow window(fixture.view);
-  EXPECT_FALSE(window.ExtractEnabled());
+  EXPECT_FALSE(fixture.view.Extract().Loaded());
   EXPECT_EQ(window.CurrentTab(), 0);
   ASSERT_TRUE(fixture.view
                   .Dispatch("extract_parasitics",
                             {"clk_top.spef", "-model", "eos_mock.rules"})
                   .ok);
   window.Refresh();
-  EXPECT_TRUE(window.ExtractEnabled());
-  EXPECT_EQ(fixture.view.ExtractStep(), StepStatus::kDone);
   EXPECT_TRUE(fixture.view.Extract().Loaded());
+  EXPECT_EQ(fixture.view.ExtractStep(), StepStatus::kDone);
   EXPECT_EQ(window.CurrentTab(), 3);
-  // Move away through the stepper's Read step (Sources tab),
-  // then take the Extract stage button back to Timing.
-  QPushButton* read = AutoNavButtonWithPrefix(window, "Read");
+  // Move away through the stepper's Read step (Code Editor
+  // tab), then take the Extract step back to Timing Paths.
+  QPushButton* read = AutoNavStepButton(window, "Read");
   ASSERT_NE(read, nullptr);
   read->click();
-  EXPECT_EQ(window.CurrentTab(), 1);
-  QPushButton* extract_button =
-      AutoNavButtonWithPrefix(window, "Extract");
-  ASSERT_NE(extract_button, nullptr);
-  EXPECT_TRUE(extract_button->isEnabled());
-  extract_button->click();
+  EXPECT_EQ(window.CurrentTab(), 0);
+  QPushButton* extract_step = AutoNavStepButton(window, "Extract");
+  ASSERT_NE(extract_step, nullptr);
+  extract_step->click();
   EXPECT_EQ(window.CurrentTab(), 3);
 }
 
-// F8: the Finish stage button starts disabled, enables
-// once a finish run is recorded, and a console finish
-// lands on the center GDS canvas (the finish record loads
-// the counts column; the canvas itself waits for an
-// export's geometry).
+// F8: a console finish lands on the center GDS canvas
+// (the finish record loads the counts column; the canvas
+// itself waits for an export's geometry).
 TEST(MainWindowAutoNav, FinishRunShowsGdsCanvas) {
   AutoNavView fixture;
   MainWindow window(fixture.view);
-  EXPECT_FALSE(window.FinishEnabled());
+  EXPECT_FALSE(fixture.view.Finish().Loaded());
   ASSERT_TRUE(fixture.view.Dispatch("finish", {}).ok);
   window.Refresh();
-  EXPECT_TRUE(window.FinishEnabled());
+  // U1: the FinishEnabled seam retired with the stage bar;
+  // its fact is Finish().Loaded(), asserted just below.
   EXPECT_EQ(fixture.view.FinishStep(), StepStatus::kDone);
   EXPECT_TRUE(fixture.view.Finish().Loaded());
   EXPECT_TRUE(fixture.view.ShowingGds());
@@ -6604,7 +6707,13 @@ TEST(MainWindowAutoNav, WriteGdsShowsGdsCanvas) {
 // after moving away through the Elaboration stage button
 // (it clears the center flags), the Finish button takes
 // the user back to the canvas.
-TEST(MainWindowAutoNav, FinishButtonShowsGdsCanvas) {
+// F8: the Finish step shows the GDS canvas too: after
+// moving away through the Window menu's Schematic action
+// (it clears the center flags, as the Elaboration stage
+// button did), the Finish step takes the user back to the
+// canvas. U1 re-pin: the Finish stage button retired with
+// the stage bar.
+TEST(MainWindowAutoNav, FinishStepShowsGdsCanvas) {
   AutoNavView fixture;
   MainWindow window(fixture.view);
   ASSERT_TRUE(fixture.view.Dispatch("finish", {}).ok);
@@ -6612,16 +6721,13 @@ TEST(MainWindowAutoNav, FinishButtonShowsGdsCanvas) {
       fixture.view.Dispatch("write_gds", {"clk_top.gds"}).ok);
   window.Refresh();
   EXPECT_TRUE(fixture.view.ShowingGds());
-  QPushButton* elaboration =
-      AutoNavButtonWithPrefix(window, "Elaboration");
-  ASSERT_NE(elaboration, nullptr);
-  elaboration->click();
+  QAction* schematic = AutoNavActionWithText(window, "Schematic");
+  ASSERT_NE(schematic, nullptr);
+  schematic->trigger();
   EXPECT_FALSE(fixture.view.ShowingGds());
-  QPushButton* finish_button =
-      AutoNavButtonWithPrefix(window, "Finish");
-  ASSERT_NE(finish_button, nullptr);
-  EXPECT_TRUE(finish_button->isEnabled());
-  finish_button->click();
+  QPushButton* finish_step = AutoNavStepButton(window, "Finish");
+  ASSERT_NE(finish_step, nullptr);
+  finish_step->click();
   EXPECT_TRUE(fixture.view.ShowingGds());
 }
 
@@ -6634,33 +6740,26 @@ TEST(MainWindowAutoNav, FinishButtonShowsGdsCanvas) {
 // lands on the Timing tab where the ECO section lives; the
 // ECO stage button's click and the ECO step's click land on
 // the same tab.
+// F9: a console close_timing lands on the Timing Paths
+// subwindow where the ECO section lives, and the ECO step
+// lands on the same tab. U1 re-pin: the ECO stage button
+// and its EcoEnabled seam retired with the stage bar.
 TEST(MainWindowAutoNav, EcoRunShowsTimingTab) {
   AutoNavView fixture;
   MainWindow window(fixture.view);
-  EXPECT_FALSE(window.EcoEnabled());
+  EXPECT_FALSE(fixture.view.Eco().Loaded());
   EXPECT_EQ(window.CurrentTab(), 0);
   ASSERT_TRUE(fixture.view.Dispatch("close_timing", {"5"}).ok);
   window.Refresh();
-  EXPECT_TRUE(window.EcoEnabled());
-  EXPECT_EQ(fixture.view.EcoStep(), StepStatus::kDone);
   EXPECT_TRUE(fixture.view.Eco().Loaded());
+  EXPECT_EQ(fixture.view.EcoStep(), StepStatus::kDone);
   EXPECT_EQ(window.CurrentTab(), 3);
-  // Move away through the stepper's Read step (Sources tab),
-  // then take the ECO stage button back to Timing.
-  QPushButton* read = AutoNavButtonWithPrefix(window, "Read");
+  // Move away through the stepper's Read step (Code Editor
+  // tab), then take the ECO step back to Timing Paths.
+  QPushButton* read = AutoNavStepButton(window, "Read");
   ASSERT_NE(read, nullptr);
   read->click();
-  EXPECT_EQ(window.CurrentTab(), 1);
-  QPushButton* eco_button = AutoNavButtonWithPrefix(window, "ECO");
-  ASSERT_NE(eco_button, nullptr);
-  EXPECT_TRUE(eco_button->isEnabled());
-  eco_button->click();
-  EXPECT_EQ(window.CurrentTab(), 3);
-  // The ECO step lands on the same tab from the same move.
-  read = AutoNavButtonWithPrefix(window, "Read");
-  ASSERT_NE(read, nullptr);
-  read->click();
-  EXPECT_EQ(window.CurrentTab(), 1);
+  EXPECT_EQ(window.CurrentTab(), 0);
   QPushButton* eco_step = AutoNavStepButton(window, "ECO");
   ASSERT_NE(eco_step, nullptr);
   eco_step->click();
@@ -6701,10 +6800,9 @@ TEST(MainWindowAutoNav, StepperCoversTheFlow) {
   window.Refresh();
   ASSERT_TRUE(fixture.view.Floorplan().Loaded());
   EXPECT_EQ(AutoNavStepText(window, "Floorplan"), "Floorplan: Done");
-  QPushButton* floorplan_button =
-      AutoNavButtonWithPrefix(window, "Floorplan");
-  ASSERT_NE(floorplan_button, nullptr);
-  EXPECT_TRUE(floorplan_button->isEnabled());
+  // U1: the Floorplan stage button retired with the stage
+  // bar; its enablement was this same Floorplan().Loaded()
+  // fact, asserted above.
   ASSERT_TRUE(fixture.view.Dispatch("place", {}).ok);
   window.Refresh();
   EXPECT_EQ(AutoNavStepText(window, "Place"), "Place: Done");
@@ -6763,6 +6861,13 @@ TEST(MainWindowAutoNav, StepperCoversTheFlow) {
 // the three original steps on Sources, Issues, and the Opt
 // log (index 5 since the Clocks tab was inserted), Synthesis
 // on Results, CTS on Clocks, Extract on Timing.
+// F11: the tab steps land where their stage buttons landed:
+// the three original steps on Sources, Issues, and the Opt
+// log, Synthesis on Results, CTS on Clocks, Extract on
+// Timing. U1 re-pin: those surfaces are the Code Editor (0),
+// Issues (4), and Reports (5) subwindows, the right column's
+// Clocks tab (0), and the Timing Paths subwindow (3); the
+// stage buttons themselves retired with the stage bar.
 TEST(MainWindowAutoNav, StepperTabStepClicksLand) {
   AutoNavView fixture;
   MainWindow window(fixture.view);
@@ -6770,11 +6875,11 @@ TEST(MainWindowAutoNav, StepperTabStepClicksLand) {
   QPushButton* read = AutoNavStepButton(window, "Read");
   ASSERT_NE(read, nullptr);
   read->click();
-  EXPECT_EQ(window.CurrentTab(), 1);
+  EXPECT_EQ(window.CurrentTab(), 0);
   QPushButton* elaborate = AutoNavStepButton(window, "Elaborate");
   ASSERT_NE(elaborate, nullptr);
   elaborate->click();
-  EXPECT_EQ(window.CurrentTab(), 0);
+  EXPECT_EQ(window.CurrentTab(), 4);
   QPushButton* generic = AutoNavStepButton(window, "Generic synth");
   ASSERT_NE(generic, nullptr);
   generic->click();
@@ -6782,24 +6887,17 @@ TEST(MainWindowAutoNav, StepperTabStepClicksLand) {
   QPushButton* synthesis = AutoNavStepButton(window, "Synthesis");
   ASSERT_NE(synthesis, nullptr);
   synthesis->click();
-  EXPECT_EQ(window.CurrentTab(), 2);
-  ASSERT_TRUE(fixture.view.Dispatch("cts", {"-clock", "clk"}).ok);
+  EXPECT_EQ(window.CurrentTab(), 5);
+  // Park the right column on Signoff, then the CTS step
+  // takes it back to Clocks.
+  fixture.signoff_ok = true;
+  ASSERT_TRUE(fixture.view.Dispatch("signoff_summary", {}).ok);
   window.Refresh();
+  ASSERT_EQ(window.CurrentRightTab(), 1);
   QPushButton* cts_step = AutoNavStepButton(window, "CTS");
   ASSERT_NE(cts_step, nullptr);
   cts_step->click();
-  EXPECT_EQ(window.CurrentTab(), 4);
-  // The CTS stage button from the same posture lands on the
-  // same tab.
-  read = AutoNavStepButton(window, "Read");
-  ASSERT_NE(read, nullptr);
-  read->click();
-  EXPECT_EQ(window.CurrentTab(), 1);
-  QPushButton* cts_button = AutoNavButtonWithPrefix(window, "CTS");
-  ASSERT_NE(cts_button, nullptr);
-  EXPECT_TRUE(cts_button->isEnabled());
-  cts_button->click();
-  EXPECT_EQ(window.CurrentTab(), 4);
+  EXPECT_EQ(window.CurrentRightTab(), 0);
   ASSERT_TRUE(fixture.view
                   .Dispatch("extract_parasitics",
                             {"clk_top.spef", "-model", "eos_mock.rules"})
@@ -6815,9 +6913,18 @@ TEST(MainWindowAutoNav, StepperTabStepClicksLand) {
 // each step click sets the same Showing* flag as the stage
 // button's click from the same posture, with the stage's
 // model loaded.
+// F11: the canvas steps land where their stage buttons
+// landed: each step click sets the same Showing* flag as
+// the stage button's click from the same posture, with the
+// stage's model loaded. U1 re-pin: the stage buttons
+// retired with the stage bar; the Window menu's Schematic
+// action clears the flags between legs, as the Elaboration
+// stage button did.
 TEST(MainWindowAutoNav, StepperCanvasStepClicksLand) {
   AutoNavView fixture;
   MainWindow window(fixture.view);
+  QAction* schematic = AutoNavActionWithText(window, "Schematic");
+  ASSERT_NE(schematic, nullptr);
   fixture.floorplan_ok = true;
   window.Refresh();
   ASSERT_TRUE(fixture.view.Floorplan().Loaded());
@@ -6825,22 +6932,15 @@ TEST(MainWindowAutoNav, StepperCanvasStepClicksLand) {
   ASSERT_NE(floorplan_step, nullptr);
   floorplan_step->click();
   EXPECT_TRUE(fixture.view.ShowingFloorplan());
-  QPushButton* elaboration =
-      AutoNavButtonWithPrefix(window, "Elaboration");
-  ASSERT_NE(elaboration, nullptr);
-  elaboration->click();
+  schematic->trigger();
   EXPECT_FALSE(fixture.view.ShowingFloorplan());
-  QPushButton* floorplan_button =
-      AutoNavButtonWithPrefix(window, "Floorplan");
-  ASSERT_NE(floorplan_button, nullptr);
-  EXPECT_TRUE(floorplan_button->isEnabled());
-  floorplan_button->click();
+  floorplan_step->click();
   EXPECT_TRUE(fixture.view.ShowingFloorplan());
 
   ASSERT_TRUE(fixture.view.Dispatch("place", {}).ok);
   window.Refresh();
   ASSERT_TRUE(fixture.view.Placement().Loaded());
-  elaboration->click();
+  schematic->trigger();
   EXPECT_FALSE(fixture.view.ShowingPlacement());
   QPushButton* place_step = AutoNavStepButton(window, "Place");
   ASSERT_NE(place_step, nullptr);
@@ -6850,7 +6950,7 @@ TEST(MainWindowAutoNav, StepperCanvasStepClicksLand) {
   ASSERT_TRUE(fixture.view.Dispatch("route", {}).ok);
   window.Refresh();
   ASSERT_TRUE(fixture.view.Route().Loaded());
-  elaboration->click();
+  schematic->trigger();
   EXPECT_FALSE(fixture.view.ShowingRoute());
   QPushButton* route_step = AutoNavStepButton(window, "Route");
   ASSERT_NE(route_step, nullptr);
@@ -6860,23 +6960,126 @@ TEST(MainWindowAutoNav, StepperCanvasStepClicksLand) {
   ASSERT_TRUE(fixture.view.Dispatch("finish", {}).ok);
   window.Refresh();
   ASSERT_TRUE(fixture.view.Finish().Loaded());
-  elaboration->click();
+  schematic->trigger();
   EXPECT_FALSE(fixture.view.ShowingGds());
   QPushButton* finish_step = AutoNavStepButton(window, "Finish");
   ASSERT_NE(finish_step, nullptr);
   finish_step->click();
   EXPECT_TRUE(fixture.view.ShowingGds());
-  elaboration->click();
+  schematic->trigger();
   EXPECT_FALSE(fixture.view.ShowingGds());
   QPushButton* gds_step = AutoNavStepButton(window, "GDS export");
   ASSERT_NE(gds_step, nullptr);
   gds_step->click();
   EXPECT_TRUE(fixture.view.ShowingGds());
 }
+// U1 acceptance: the frame itself. The seven subwindow tabs
+// stand in working order, the dock carries Console, Log, and
+// Inspector, the console entry dispatches end to end, the
+// Log severity toggles filter, the Inspector renders the
+// selected node's module and ports, and clicking a log line
+// that names a block selects it.
+TEST(MainWindowFrame, DockConsoleLogAndInspector) {
+  AutoNavView fixture;
+  RegisterHierarchyCommand(fixture.registry, kNestedPayload, true);
+  auto probe_status = fixture.registry.Register(
+      "probe", "probe",
+      [](CommandContext&, const std::vector<std::string>&) {
+        return CommandResult::Ok(
+            "node path=top/u_mid/u_add module=adder\n");
+      });
+  ASSERT_TRUE(probe_status.ok());
+  fixture.context.synth.elaborated = true;
+  fixture.context.synth.top_cell = "top";
+  MainWindow window(fixture.view);
+  window.Refresh();
+  auto* subwindows = window.findChild<QTabWidget*>("subwindows");
+  ASSERT_NE(subwindows, nullptr);
+  ASSERT_EQ(subwindows->count(), 7);
+  const char* tab_names[] = {"Code Editor", "Schematic", "Layout",
+                             "Timing Paths", "Issues", "Reports",
+                             "Session"};
+  for (int i = 0; i < 7; ++i) {
+    EXPECT_EQ(subwindows->tabText(i).toStdString(), tab_names[i]);
+  }
+  auto* dock = window.findChild<QTabWidget*>("dock");
+  ASSERT_NE(dock, nullptr);
+  ASSERT_EQ(dock->count(), 3);
+  EXPECT_EQ(dock->tabText(0).toStdString(), "Console");
+  EXPECT_EQ(dock->tabText(1).toStdString(), "Log");
+  EXPECT_EQ(dock->tabText(2).toStdString(), "Inspector");
+  EXPECT_EQ(window.CurrentDockTab(), 0);
+  EXPECT_EQ(window.CurrentTab(), 0);
 
-// A SessionView with the nested hierarchy, so the center can
-// switch between the block diagram (non-leaf levels) and the
-// schematic (the leaf adder module).
+  // The dock console entry dispatches end to end: typing
+  // eos::elaborate and pressing Return runs the command and
+  // auto-navigates to Reports.
+  QLineEdit* entry = nullptr;
+  for (QLineEdit* candidate : window.findChildren<QLineEdit*>()) {
+    if (candidate->placeholderText() == "eos::elaborate") {
+      entry = candidate;
+    }
+  }
+  ASSERT_NE(entry, nullptr);
+  entry->setText("eos::elaborate");
+  QKeyEvent key_press(QEvent::KeyPress, Qt::Key_Return, Qt::NoModifier);
+  QApplication::sendEvent(entry, &key_press);
+  EXPECT_EQ(fixture.view.ElaborateStep(), StepStatus::kDone);
+  EXPECT_EQ(window.CurrentTab(), 5);
+
+  // The Inspector renders the selected node's module and
+  // ports, and the status bar names the selection.
+  ASSERT_TRUE(fixture.view.SelectHierarchyPath("top/u_mid"));
+  window.Refresh();
+  EXPECT_NE(window.InspectorText().find("Instance top/u_mid"),
+            std::string::npos);
+  EXPECT_NE(window.InspectorText().find("module: mid"),
+            std::string::npos);
+  EXPECT_NE(window.InspectorText().find("ports: a, b, y"),
+            std::string::npos);
+  EXPECT_NE(window.StatusText().find("top/u_mid"),
+            std::string::npos);
+
+  // The Log severity toggles filter: a failed dispatch logs
+  // an error line; unchecking Errors hides it.
+  ASSERT_FALSE(fixture.view.Dispatch("bogus_cmd", {}).ok);
+  window.Refresh();
+  auto* log_edit =
+      dock->widget(1)->findChild<QPlainTextEdit*>();
+  ASSERT_NE(log_edit, nullptr);
+  EXPECT_NE(log_edit->toPlainText().toStdString().find(": EOS "),
+            std::string::npos);
+  QCheckBox* errors_box = nullptr;
+  for (QCheckBox* candidate : window.findChildren<QCheckBox*>()) {
+    if (candidate->text() == "Errors") errors_box = candidate;
+  }
+  ASSERT_NE(errors_box, nullptr);
+  errors_box->setChecked(false);
+  window.Refresh();
+  EXPECT_EQ(log_edit->toPlainText().toStdString().find(": EOS "),
+            std::string::npos);
+  errors_box->setChecked(true);
+
+  // Clicking a log line that names a block selects it: the
+  // probe payload line names top/u_mid/u_add.
+  ASSERT_TRUE(fixture.view.Dispatch("probe", {}).ok);
+  window.Refresh();
+  QTextCursor cursor = log_edit->document()->find(
+      "top/u_mid/u_add");
+  ASSERT_FALSE(cursor.isNull());
+  log_edit->setTextCursor(cursor);
+  EXPECT_EQ(fixture.view.SelectedHierarchyPath(),
+            "top/u_mid/u_add");
+  EXPECT_EQ(fixture.view.Selection().Current().kind,
+            Selection::Kind::kInstance);
+}
+
+
+// A SessionView with the nested hierarchy, so the center
+// stacks can switch between the block diagram (non-leaf
+// levels) and the schematic (the leaf adder module). (Named
+// for the pre-U1 CenterView; U1 split it into SchematicView
+// and PhysicalView, which share this fixture.)
 struct CenterViewFixture {
   CommandRegistry registry;
   CommandContext context;
@@ -6906,10 +7109,10 @@ std::string CenterPlaceholderText(const QGraphicsScene* scene) {
   return texts[0]->text().toStdString();
 }
 
-TEST(CenterView, ShowsBlockDiagramForNonLeafLevel) {
+TEST(SchematicView, ShowsBlockDiagramForNonLeafLevel) {
   CenterViewFixture fixture;
   fixture.RefreshToLevel("top");
-  CenterView center(fixture.view);
+  SchematicView center(fixture.view);
   center.Refresh();
   EXPECT_FALSE(center.ShowingSchematic());
   // The block diagram page renders the top level's blocks.
@@ -6921,10 +7124,10 @@ TEST(CenterView, ShowsBlockDiagramForNonLeafLevel) {
             "No schematic for this level.");
 }
 
-TEST(CenterView, ShowsSchematicForLeafLevel) {
+TEST(SchematicView, ShowsSchematicForLeafLevel) {
   CenterViewFixture fixture;
   fixture.RefreshToLevel("top/u_mid/u_add");
-  CenterView center(fixture.view);
+  SchematicView center(fixture.view);
   center.Refresh();
   EXPECT_TRUE(center.ShowingSchematic());
   // The schematic page renders the adder gate: a generic $add
@@ -6943,10 +7146,10 @@ TEST(CenterView, ShowsSchematicForLeafLevel) {
             "No diagram for this level.");
 }
 
-TEST(CenterView, SwitchingBackToNonLeafRestoresBlockDiagram) {
+TEST(SchematicView, SwitchingBackToNonLeafRestoresBlockDiagram) {
   CenterViewFixture fixture;
   fixture.RefreshToLevel("top/u_mid/u_add");
-  CenterView center(fixture.view);
+  SchematicView center(fixture.view);
   center.Refresh();
   ASSERT_TRUE(center.ShowingSchematic());
   fixture.RefreshToLevel("top/u_mid");
@@ -6957,21 +7160,19 @@ TEST(CenterView, SwitchingBackToNonLeafRestoresBlockDiagram) {
                    .empty());
 }
 
-TEST(CenterView, ShowsFloorplanWhenFloorplanStageChosen) {
+TEST(PhysicalView, ShowsFloorplanWhenFloorplanStageChosen) {
   CenterViewFixture fixture;
   RegisterFloorplanCommand(fixture.registry, kFloorplanPayload, true);
   fixture.view.RefreshFloorplan();
   ASSERT_TRUE(fixture.view.Floorplan().Loaded());
-  CenterView center(fixture.view);
+  PhysicalView center(fixture.view);
   center.Refresh();
   EXPECT_FALSE(center.ShowingFloorplan());
-  EXPECT_FALSE(center.ShowingSchematic());
   // A successful floorplan dispatch chooses the floorplan
   // stage: the center shows the canvas, not the schematic.
   fixture.view.ShowFloorplan(true);
   center.Refresh();
   EXPECT_TRUE(center.ShowingFloorplan());
-  EXPECT_FALSE(center.ShowingSchematic());
   // The floorplan page renders the die outline: a white 2px
   // rect over the die rectangle.
   bool die_found = false;
@@ -6994,21 +7195,19 @@ TEST(CenterView, ShowsFloorplanWhenFloorplanStageChosen) {
 // F6: the center shows the routing canvas when the route
 // stage is chosen: the die outline, one polygon per wire
 // segment, and one square per via.
-TEST(CenterView, ShowsRouteWhenRouteStageChosen) {
+TEST(PhysicalView, ShowsRouteWhenRouteStageChosen) {
   CenterViewFixture fixture;
   RegisterRouteSummaryCommand(fixture.registry, kRouteSummaryPayload, true);
   fixture.view.RefreshRoute();
   ASSERT_TRUE(fixture.view.Route().Loaded());
-  CenterView center(fixture.view);
+  PhysicalView center(fixture.view);
   center.Refresh();
   EXPECT_FALSE(center.ShowingRoute());
-  EXPECT_FALSE(center.ShowingSchematic());
   // A successful route dispatch chooses the route stage: the
   // center shows the canvas, not the schematic.
   fixture.view.ShowRoute(true);
   center.Refresh();
   EXPECT_TRUE(center.ShowingRoute());
-  EXPECT_FALSE(center.ShowingSchematic());
   // The route page renders the die outline: a white 2px rect
   // over the die rectangle.
   bool die_found = false;
@@ -7046,7 +7245,7 @@ TEST(CenterView, ShowsRouteWhenRouteStageChosen) {
 // polyline per flattened path. The GDS page wins over the
 // route page when both stages are chosen and both models
 // are loaded (the later stage takes the center).
-TEST(CenterView, ShowsGdsWhenGdsStageChosen) {
+TEST(PhysicalView, ShowsGdsWhenGdsStageChosen) {
   CenterViewFixture fixture;
   RegisterRouteSummaryCommand(fixture.registry, kRouteSummaryPayload,
                               true);
@@ -7062,7 +7261,7 @@ TEST(CenterView, ShowsGdsWhenGdsStageChosen) {
   fixture.view.RefreshGds();
   ASSERT_TRUE(fixture.view.Route().Loaded());
   ASSERT_TRUE(fixture.view.Gds().Loaded());
-  CenterView center(fixture.view);
+  PhysicalView center(fixture.view);
   center.Refresh();
   EXPECT_FALSE(center.ShowingGds());
   EXPECT_FALSE(center.ShowingRoute());
@@ -7087,7 +7286,7 @@ TEST(CenterView, ShowsGdsWhenGdsStageChosen) {
 // F8: the layer selector filters the canvas to one layer's
 // geometry, and the counts column names the finish run,
 // the export, and the layer census.
-TEST(CenterView, GdsLayerSelectorFiltersGeometry) {
+TEST(PhysicalView, GdsLayerSelectorFiltersGeometry) {
   CenterViewFixture fixture;
   RegisterFinishSummaryCommand(fixture.registry,
                                kFinishSummaryPayload, true);
@@ -7099,7 +7298,7 @@ TEST(CenterView, GdsLayerSelectorFiltersGeometry) {
   fixture.context.gds.path = "clk_top.gds";
   fixture.context.gds.size_bytes = 4321;
   fixture.view.RefreshGds();
-  CenterView center(fixture.view);
+  PhysicalView center(fixture.view);
   fixture.view.ShowGds(true);
   center.Refresh();
   GdsDiagram* diagram = center.Gds();
@@ -7137,11 +7336,11 @@ TEST(CenterView, GdsLayerSelectorFiltersGeometry) {
 
 // F6: the layer selector filters the canvas to one layer's
 // segments, and the counts panel names the run.
-TEST(CenterView, RouteLayerSelectorFiltersSegments) {
+TEST(PhysicalView, RouteLayerSelectorFiltersSegments) {
   CenterViewFixture fixture;
   RegisterRouteSummaryCommand(fixture.registry, kRouteSummaryPayload, true);
   fixture.view.RefreshRoute();
-  CenterView center(fixture.view);
+  PhysicalView center(fixture.view);
   fixture.view.ShowRoute(true);
   center.Refresh();
   RouteDiagram* diagram = center.Route();
@@ -7169,10 +7368,10 @@ TEST(CenterView, RouteLayerSelectorFiltersSegments) {
             std::string::npos);
 }
 
-TEST(CenterView, HighlightGateForwardsToSchematicOnlyWhenLeaf) {
+TEST(SchematicView, HighlightGateForwardsToSchematicOnlyWhenLeaf) {
   CenterViewFixture fixture;
   fixture.RefreshToLevel("top/u_mid/u_add");
-  CenterView center(fixture.view);
+  SchematicView center(fixture.view);
   center.show();
   QApplication::processEvents();
   center.Refresh();
@@ -7202,21 +7401,19 @@ TEST(CenterView, HighlightGateForwardsToSchematicOnlyWhenLeaf) {
 
 // The clock-network unit adds the Clocks tab beside Timing
 // (was HasSevenTabsWithSignoff before it).
-TEST(PanelsView, HasEightTabsWithClocksAndSignoff) {
+// U1: PanelsView is the transitional right column: the
+// Clocks and Signoff tabs only (was eight tabs before U1;
+// Issues, Sources, Results, Timing, Opt log, and Messages
+// moved to the subwindow tabs and the dock Log).
+TEST(PanelsView, HasTwoTabsClocksAndSignoff) {
   OutlineTestApp();
   CommandRegistry registry;
   CommandContext context;
   SessionView view(registry, context);
   PanelsView panels(view);
-  ASSERT_EQ(panels.count(), 8);
-  EXPECT_EQ(panels.tabText(0).toStdString(), "Issues");
-  EXPECT_EQ(panels.tabText(1).toStdString(), "Sources");
-  EXPECT_EQ(panels.tabText(2).toStdString(), "Results");
-  EXPECT_EQ(panels.tabText(3).toStdString(), "Timing");
-  EXPECT_EQ(panels.tabText(4).toStdString(), "Clocks");
-  EXPECT_EQ(panels.tabText(5).toStdString(), "Opt log");
-  EXPECT_EQ(panels.tabText(6).toStdString(), "Messages");
-  EXPECT_EQ(panels.tabText(7).toStdString(), "Signoff");
+  ASSERT_EQ(panels.count(), 2);
+  EXPECT_EQ(panels.tabText(0).toStdString(), "Clocks");
+  EXPECT_EQ(panels.tabText(1).toStdString(), "Signoff");
 }
 
 // The Clocks tab renders the elaborated-stage model: the
@@ -7230,7 +7427,7 @@ TEST(PanelsView, ClocksTabShowsElaboratedNetwork) {
   SessionView view(registry, context);
   view.RefreshClockNetwork();
   PanelsView panels(view);
-  auto* clocks = qobject_cast<QPlainTextEdit*>(panels.widget(4));
+  auto* clocks = qobject_cast<QPlainTextEdit*>(panels.widget(0));
   ASSERT_NE(clocks, nullptr);
   const std::string text = clocks->toPlainText().toStdString();
   EXPECT_NE(text.find("clk: period 5 ns, waveform {0 2.5}, sources "
@@ -7267,14 +7464,14 @@ TEST(PanelsView, ClocksTabAppendsCtsSection) {
   SessionView view(registry, context);
   view.RefreshClockNetwork();
   PanelsView bare(view);
-  auto* bare_clocks = qobject_cast<QPlainTextEdit*>(bare.widget(4));
+  auto* bare_clocks = qobject_cast<QPlainTextEdit*>(bare.widget(0));
   ASSERT_NE(bare_clocks, nullptr);
   EXPECT_EQ(bare_clocks->toPlainText().toStdString().find(
                 "CTS (this session):"),
             std::string::npos);
   view.RefreshCts();
   PanelsView panels(view);
-  auto* clocks = qobject_cast<QPlainTextEdit*>(panels.widget(4));
+  auto* clocks = qobject_cast<QPlainTextEdit*>(panels.widget(0));
   ASSERT_NE(clocks, nullptr);
   const std::string text = clocks->toPlainText().toStdString();
   EXPECT_NE(text.find("CTS (this session):"), std::string::npos);
@@ -7310,7 +7507,7 @@ TEST(PanelsView, SignoffTabAppendsFinishSection) {
   SessionView view(registry, context);
   PanelsView bare(view);
   auto* bare_signoff =
-      qobject_cast<QPlainTextEdit*>(bare.widget(7));
+      qobject_cast<QPlainTextEdit*>(bare.widget(1));
   ASSERT_NE(bare_signoff, nullptr);
   const std::string bare_text =
       bare_signoff->toPlainText().toStdString();
@@ -7327,7 +7524,7 @@ TEST(PanelsView, SignoffTabAppendsFinishSection) {
   context.gds.size_bytes = 4321;
   view.RefreshGds();
   PanelsView panels(view);
-  auto* signoff = qobject_cast<QPlainTextEdit*>(panels.widget(7));
+  auto* signoff = qobject_cast<QPlainTextEdit*>(panels.widget(1));
   ASSERT_NE(signoff, nullptr);
   const std::string text = signoff->toPlainText().toStdString();
   EXPECT_NE(text.find("fillers 12, grid shapes 0, metal "
@@ -7351,7 +7548,7 @@ TEST(PanelsView, SignoffTabShowsIntreeLvsSection) {
   SessionView view(registry, context);
   view.RefreshSignoff();
   PanelsView panels(view);
-  auto* signoff = qobject_cast<QPlainTextEdit*>(panels.widget(7));
+  auto* signoff = qobject_cast<QPlainTextEdit*>(panels.widget(1));
   ASSERT_NE(signoff, nullptr);
   const std::string text = signoff->toPlainText().toStdString();
   EXPECT_NE(text.find("LVS (connectivity, in-tree): FAIL, 2 "
@@ -7372,24 +7569,25 @@ TEST(PanelsView, SignoffTabShowsIntreeLvsSection) {
   EXPECT_EQ(text.find("classes equivalent"), std::string::npos);
 }
 
-TEST(PanelsView, TimingTabAppendsExtractSection) {
+// F7: the Timing rendering appends the Extraction section
+// from the record when the Extract model is loaded, and
+// shows nothing extra when it is empty. U1: the rendering
+// moved to panel_text (the Timing Paths subwindow's
+// transitional host renders it); the assertions are the
+// pre-U1 tab's, unchanged.
+TEST(PanelText, TimingAppendsExtractSection) {
   OutlineTestApp();
   CommandRegistry registry;
   RegisterExtractSummaryCommand(registry,
                                 kExtractSummaryComparePayload, true);
   CommandContext context;
   SessionView view(registry, context);
-  PanelsView bare(view);
-  auto* bare_timing = qobject_cast<QPlainTextEdit*>(bare.widget(3));
-  ASSERT_NE(bare_timing, nullptr);
-  EXPECT_EQ(bare_timing->toPlainText().toStdString().find(
+  EXPECT_EQ(RenderExtractText(view.Extract()).find(
                 "Extraction (post-route):"),
             std::string::npos);
   view.RefreshExtract();
-  PanelsView panels(view);
-  auto* timing = qobject_cast<QPlainTextEdit*>(panels.widget(3));
-  ASSERT_NE(timing, nullptr);
-  const std::string text = timing->toPlainText().toStdString();
+  const std::string text = RenderTimingText(view.Timing()) +
+                           RenderExtractText(view.Extract());
   EXPECT_NE(text.find("Extraction (post-route):"),
             std::string::npos);
   EXPECT_NE(text.find(" nets 185, RSEGs 4200, capacitance "
@@ -7410,7 +7608,12 @@ TEST(PanelsView, TimingTabAppendsExtractSection) {
 
 // F1: the Results tab carries the mapped synthesis section from
 // the synth_summary query, with the demo chain numbers.
-TEST(PanelsView, ResultsTabShowsMappedSynthesis) {
+// F1: the Results rendering carries the mapped synthesis
+// section from the synth_summary query, with the demo chain
+// numbers. U1: the rendering moved to panel_text (the
+// Reports subwindow's transitional host renders it); the
+// assertions are the pre-U1 tab's, unchanged.
+TEST(PanelText, ResultsShowsMappedSynthesis) {
   OutlineTestApp();
   CommandRegistry registry;
   RegisterStatsCommand(registry, kStatsPayload, true);
@@ -7419,10 +7622,7 @@ TEST(PanelsView, ResultsTabShowsMappedSynthesis) {
   FillPanelsContext(context);
   SessionView view(registry, context);
   view.RefreshPanels();
-  PanelsView panels(view);
-  auto* results = qobject_cast<QPlainTextEdit*>(panels.widget(2));
-  ASSERT_NE(results, nullptr);
-  const std::string text = results->toPlainText().toStdString();
+  const std::string text = RenderResultsText(view.Panels());
   EXPECT_NE(text.find("Mapped: target=area cells=4 worst slack=-0.35 ns, "
                       "TNS=-0.35 ns"),
             std::string::npos);

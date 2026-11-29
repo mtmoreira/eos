@@ -23,6 +23,8 @@ add_library(eda_ui_gui STATIC
   src/panels.cc
   src/placement.cc
   src/schematic.cc
+  src/selection.cc
+  src/inspector.cc
   src/signoff.cc
   src/timing.cc)
 target_include_directories(eda_ui_gui PUBLIC include)
@@ -34,7 +36,9 @@ if(Qt6_FOUND)
     src/main_window.cc
     src/hierarchy_browser.cc
     src/block_diagram.cc
-    src/center_view.cc
+    src/schematic_view.cc
+    src/physical_view.cc
+    src/panel_text.cc
     src/floorplan_diagram.cc
     src/placement_diagram.cc
     src/route_diagram.cc
