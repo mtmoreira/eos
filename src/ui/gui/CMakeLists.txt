@@ -9,6 +9,7 @@
 add_library(eda_ui_gui STATIC
   src/gui_session.cc
   src/clock_network.cc
+  src/collateral.cc
   src/cts.cc
   src/extract.cc
   src/eco.cc
@@ -35,6 +36,7 @@ find_package(Qt6 QUIET COMPONENTS Widgets)
 if(Qt6_FOUND)
   target_sources(eda_ui_gui PRIVATE
     src/main_window.cc
+    src/code_editor_view.cc
     src/find_dialog.cc
     src/hierarchy_browser.cc
     src/block_diagram.cc

@@ -19,7 +19,6 @@
 
 namespace eos::ui {
 
-std::string RenderSourcesText(const PanelsModel& panels);
 std::string RenderResultsText(const PanelsModel& panels);
 std::string RenderOptLogText(const PanelsModel& panels);
 std::string RenderTimingText(const TimingModel& timing);

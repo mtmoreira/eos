@@ -15,20 +15,6 @@ std::string FormatSlack(double value) {
   return out.str();
 }
 
-std::string RenderSourcesText(const PanelsModel& panels) {
-  if (!panels.parsed) return "(no design read yet)";
-  std::string out = "Top: " + panels.top + "\n";
-  if (!panels.filelist_path.empty()) {
-    out += "File list: " + panels.filelist_path + "\n";
-    for (const std::string& file : panels.filelist_files) {
-      out += "  " + file + "\n";
-    }
-  } else {
-    out += "Verilog: " + panels.verilog_path + "\n";
-  }
-  return out;
-}
-
 std::string RenderResultsText(const PanelsModel& panels) {
   std::string out;
   if (panels.elaborated) {

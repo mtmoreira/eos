@@ -15,6 +15,7 @@
 #include <vector>
 
 #include "eos/ui/clock_network.h"
+#include "eos/ui/collateral.h"
 #include "eos/ui/cts.h"
 #include "eos/ui/eco.h"
 #include "eos/ui/extract.h"
@@ -218,6 +219,21 @@ class SessionView {
   // and logs the error to Messages, except a failed
   // synth_summary on an empty record, which stays silent.
   void RefreshPanels();
+
+  // Source-collateral model, refreshed from the live session
+  // (see RefreshCollateral). The code editor (GUI refactor U3)
+  // reads it: the design's source files grouped by the module
+  // each file declares.
+  const CollateralModel& Collateral() const { return collateral_; }
+
+  // Re-reads the source collateral from the live session:
+  // dispatches synth_files WITHOUT an echo line (a model
+  // refresh is not a user action) when a filelist was loaded;
+  // clears the model otherwise (a read_verilog session has no
+  // list to group by, which is the normal "not run yet" state,
+  // not an error). A failed query or a malformed payload keeps
+  // the last good record and logs the error to Messages.
+  void RefreshCollateral();
 
   // Dispatch and refresh message log: one line per rejected
   // dispatch and per failed refresh, in order, as
@@ -751,6 +767,7 @@ class SessionView {
   DiagramModel diagram_;
   SchematicModel schematic_;
   PanelsModel panels_;
+  CollateralModel collateral_;
   IssuesModel issues_;
   // The design the issues model was last built from: the top
   // plus the generic state, as "top|elaborated" or

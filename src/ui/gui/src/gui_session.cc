@@ -585,6 +585,18 @@ void SessionView::RefreshPanels() {
   }
 }
 
+void SessionView::RefreshCollateral() {
+  if (context_.synth.filelist_path.empty()) {
+    collateral_.Clear();
+    return;
+  }
+  const CommandResult result =
+      registry_.Dispatch(context_, "synth_files", {});
+  if (!result.ok || !collateral_.LoadPayload(result.payload)) {
+    NoteRefreshFailure(messages_, log_, "synth_files", result);
+  }
+}
+
 void SessionView::RefreshIssues() {
   if (!context_.synth.elaborated) {
     issues_.Clear();

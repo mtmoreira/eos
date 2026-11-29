@@ -37,6 +37,7 @@
 #include "eos/ui/gui.h"
 #include "eos/ui/issues.h"
 #include "block_diagram.h"
+#include "code_editor_view.h"
 #include "find_dialog.h"
 #include "hierarchy_browser.h"
 #include "panel_text.h"
@@ -230,15 +231,15 @@ MainWindow::MainWindow(SessionView& view, QWidget* parent)
   // contracts. A step click takes the user to the surface the
   // retired stage bar's button showed (GUI refactor U1): the
   // first three steps show their outputs (Read the Code
-  // Editor's Sources host, Elaborate the Issues tab, Generic
-  // synth the Reports tab's Opt log), Synthesis shows
-  // Reports, CTS shows the right column's Clocks tab, Extract
-  // and ECO show Timing Paths, and the canvas steps activate
-  // the Layout tab with the same center flags their stage
-  // buttons set. Step buttons are always enabled: state is
-  // carried by the text, not by gating. The row leaves the
-  // window in U10, when the Analysis Summary checklist lands
-  // rendering the identical contracts (ruling Q1).
+  // Editor, Elaborate the Issues tab, Generic synth the
+  // Reports tab's Opt log), Synthesis shows Reports, CTS shows
+  // the right column's Clocks tab, Extract and ECO show Timing
+  // Paths, and the canvas steps activate the Layout tab with
+  // the same center flags their stage buttons set. Step buttons
+  // are always enabled: state is carried by the text, not by
+  // gating. The row leaves the window in U10, when the Analysis
+  // Summary checklist lands rendering the identical contracts
+  // (ruling Q1).
   auto* stepper = new QWidget(root);
   auto* stepper_layout = new QHBoxLayout(stepper);
   for (int i = 0; i < 12; ++i) {
@@ -339,11 +340,12 @@ MainWindow::MainWindow(SessionView& view, QWidget* parent)
 
   subwindows_ = new QTabWidget(middle);
   subwindows_->setObjectName("subwindows");
-  // Code Editor tab: the transitional Sources host (the same
-  // RenderSources text, read-only) until U3 lands the editor.
-  sources_host_ = new QPlainTextEdit(subwindows_);
-  sources_host_->setReadOnly(true);
-  subwindows_->addTab(sources_host_, "Code Editor");
+  // Code Editor tab: the real editor (GUI refactor U3),
+  // following the hierarchy selection with the collateral
+  // toggle and file chips. It replaced the transitional
+  // Sources host, whose text rendering retired with it.
+  code_editor_view_ = new CodeEditorView(view_, subwindows_);
+  subwindows_->addTab(code_editor_view_, "Code Editor");
   schematic_view_ = new SchematicView(view_, subwindows_);
   schematic_view_->SetActionCallback([this]() { Refresh(); });
   subwindows_->addTab(schematic_view_, "Schematic");
@@ -655,6 +657,10 @@ void MainWindow::ShowAgain() {
 // full tab widget types are visible.
 int MainWindow::CurrentTab() const { return subwindows_->currentIndex(); }
 
+CodeEditorView* MainWindow::CodeEditor() const {
+  return code_editor_view_;
+}
+
 int MainWindow::CurrentRightTab() const {
   return panels_->currentIndex();
 }
@@ -787,6 +793,7 @@ void MainWindow::Refresh() {
   view_.RefreshDiagram();
   view_.RefreshSchematic();
   view_.RefreshPanels();
+  view_.RefreshCollateral();
   view_.RefreshFind();
   view_.RefreshIssues();
   view_.RefreshTiming();
@@ -803,6 +810,7 @@ void MainWindow::Refresh() {
   view_.RefreshLog();
   view_.RefreshInspector();
   browser_->Refresh();
+  code_editor_view_->Refresh();
   schematic_view_->Refresh();
   physical_view_->Refresh();
   // floorplan and place ask for no navigation destination
@@ -880,8 +888,6 @@ void MainWindow::RefreshIssues() {
 
 void MainWindow::RefreshHosts() {
   const PanelsModel& panels = view_.Panels();
-  sources_host_->setPlainText(
-      QString::fromStdString(RenderSourcesText(panels)));
   results_host_->setPlainText(
       QString::fromStdString(RenderResultsText(panels)));
   optlog_host_->setPlainText(
