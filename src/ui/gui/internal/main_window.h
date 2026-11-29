@@ -42,6 +42,7 @@ class QTableWidget;
 
 namespace eos::ui {
 
+class FindDialog;
 class HierarchyBrowser;
 class PanelsView;
 class PhysicalView;
@@ -78,6 +79,12 @@ class MainWindow : public QMainWindow {
   // tab's text, for unit tests.
   std::string StatusText() const;
   std::string InspectorText() const;
+
+  // Opens the Find dialog (Edit > Find, U2): creates it on
+  // first use, re-runs its search against the current Find
+  // index, and shows it. Returned so unit tests can drive a
+  // search end to end through the real dialog.
+  FindDialog* OpenFindDialog();
 
   // Records that the terminal stdin reached EOF (U6). A window
   // hidden with no terminal left cannot be reopened, so in that
@@ -133,6 +140,7 @@ class MainWindow : public QMainWindow {
   void SubmitEntry();
 
   SessionView& view_;
+  FindDialog* find_dialog_ = nullptr;
   QPushButton* step_buttons_[12];
   QLabel* checkpoint_label_ = nullptr;
   HierarchyBrowser* browser_ = nullptr;

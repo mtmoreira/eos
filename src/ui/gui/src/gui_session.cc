@@ -468,6 +468,38 @@ void SessionView::RefreshInspector() {
   inspector_.Build(selection_.Current(), hierarchy_);
 }
 
+void SessionView::RefreshFind() {
+  find_.Build(hierarchy_, diagram_, diagram_level_, schematic_, panels_);
+}
+
+bool SessionView::LocateInstance(const std::string& path) {
+  if (!SelectHierarchyPath(path)) return false;
+  if (!SetDiagramLevel(path)) return false;
+  // Locating navigates the hierarchy: it clears the floorplan
+  // and route stages, so the center shows the schematic the
+  // object belongs to. (The pre-U2 PanelsView::LocateIssue
+  // sequence, unchanged.)
+  ShowFloorplan(false);
+  ShowRoute(false);
+  ShowGds(false);
+  RefreshSchematic();
+  return true;
+}
+
+bool SessionView::LocateNet(const std::string& level_path,
+                            const std::string& net) {
+  if (!level_path.empty() && !LocateInstance(level_path)) return false;
+  selection_.SelectNet(net);
+  return true;
+}
+
+bool SessionView::LocatePin(const std::string& path,
+                            const std::string& pin) {
+  if (!LocateInstance(path)) return false;
+  selection_.SelectPin(path, pin);
+  return true;
+}
+
 void SessionView::RefreshDiagram() {
   if (!context_.synth.elaborated || hierarchy_.Empty()) {
     diagram_.Clear();
