@@ -40,13 +40,14 @@ class PanelsView : public QTabWidget {
   // indexes are ignored.
   void ShowTab(int index);
 
-  // Locates an issue: selects its instance path in the
-  // hierarchy, descends the diagram to it, refreshes the
-  // schematic for the leaf level, highlights the offending
-  // gate in the center schematic when the level is a leaf,
-  // and runs the action callback (MainWindow::Refresh) so the
-  // window shows the new state. A path the hierarchy does
-  // not hold does nothing.
+  // Locates an issue: the navigation (select the instance
+  // path, descend the diagram, refresh the schematic) is the
+  // session's generalized Locate since U2
+  // (SessionView::LocateInstance); this widget adds the
+  // offending gate's highlight in the center schematic when
+  // the level is a leaf, and runs the action callback
+  // (MainWindow::Refresh) so the window shows the new state.
+  // A path the hierarchy does not hold does nothing.
   void LocateIssue(const std::string& path, const std::string& target);
 
   // Called after an issue click or a schematic breadcrumb

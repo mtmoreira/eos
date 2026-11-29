@@ -20,6 +20,7 @@
 #include "eos/ui/extract.h"
 #include "eos/ui/diagram.h"
 #include "eos/ui/console_entry.h"
+#include "eos/ui/find.h"
 #include "eos/ui/finish.h"
 #include "eos/ui/floorplan.h"
 #include "eos/ui/gds.h"
@@ -505,6 +506,44 @@ class SessionView {
   // a tree lookup, so it needs no gate of its own.
   void RefreshInspector();
 
+  // Find model (GUI refactor U2): the searchable index of
+  // instances, nets, pins, and files behind the Edit > Find
+  // dialog, rebuilt from the hierarchy, diagram, schematic,
+  // and panels models. It dispatches nothing: the index is a
+  // pure function of models the refresh already rebuilt, so
+  // the rebuild runs on every refresh and cannot fail.
+  const FindModel& Find() const { return find_; }
+  void RefreshFind();
+
+  // Generalized locate (GUI refactor U2, design section 5):
+  // the navigation the pre-U2 PanelsView::LocateIssue did
+  // inline, lifted to the session so Find, Issues (U7), and
+  // the timing-path endpoint buttons (U5) share one path.
+  // LocateInstance selects the path in the hierarchy (which
+  // publishes the instance selection), descends the diagram
+  // to it, clears the floorplan, route, and GDS center flags
+  // so the center shows the level's diagram or schematic, and
+  // refreshes the schematic for a leaf level. It returns
+  // false, changing nothing, when the hierarchy does not hold
+  // the path. The widget-side half of a locate (highlighting
+  // a gate, refreshing the window) stays with the caller, so
+  // each surface keeps the behavior it already judged.
+  bool LocateInstance(const std::string& path);
+
+  // Locates a net: navigates to the level that owns it, as
+  // LocateInstance, then publishes the net selection, which
+  // replaces the instance selection the navigation published;
+  // the hierarchy model's selection keeps the level, so the
+  // tree still shows where the net lives. An empty level path
+  // publishes the net selection with no navigation. Returns
+  // false when a named level is not in the hierarchy.
+  bool LocateNet(const std::string& level_path, const std::string& net);
+
+  // Locates a pin on an instance: navigates as LocateInstance,
+  // then publishes the pin selection. Returns false when the
+  // path is not in the hierarchy.
+  bool LocatePin(const std::string& path, const std::string& pin);
+
   // Where a just-run command's results live, for the window to
   // navigate to after the command: the panel tab or center view
   // that shows them, or nowhere when the command's results have
@@ -739,6 +778,7 @@ class SessionView {
   SignoffModel signoff_;
   SelectionModel selection_;
   InspectorModel inspector_;
+  FindModel find_;
   // The center view the user last chose: true for the
   // floorplan canvas, false for the hierarchy views. Set by a
   // successful floorplan dispatch and by explicit stage

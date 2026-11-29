@@ -386,15 +386,11 @@ void PanelsView::ShowTab(int index) {
 
 void PanelsView::LocateIssue(const std::string& path,
                              const std::string& target) {
-  if (!view_.SelectHierarchyPath(path)) return;
-  if (!view_.SetDiagramLevel(path)) return;
-  // Locating an issue navigates the hierarchy: it clears the
-  // floorplan and route stages, so the center shows the
-  // schematic the issue belongs to.
-  view_.ShowFloorplan(false);
-  view_.ShowRoute(false);
-  view_.ShowGds(false);
-  view_.RefreshSchematic();
+  // The navigation half is the session's generalized Locate
+  // since U2 (SessionView::LocateInstance); this widget keeps
+  // only its own half: the gate highlight and the refresh
+  // callback. The judged behavior is unchanged.
+  if (!view_.LocateInstance(path)) return;
   if (view_.DiagramLevelIsLeaf() && on_highlight_gate_) {
     on_highlight_gate_(target);
   }

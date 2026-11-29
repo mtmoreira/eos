@@ -37,6 +37,7 @@
 #include "eos/ui/gui.h"
 #include "eos/ui/issues.h"
 #include "block_diagram.h"
+#include "find_dialog.h"
 #include "hierarchy_browser.h"
 #include "panel_text.h"
 #include "panels_view.h"
@@ -543,17 +544,16 @@ void MainWindow::BuildMenus() {
   file_menu->addAction(close_action);
 
   QMenu* edit_menu = menuBar()->addMenu("Edit");
-  // Find: until U2 lands the Find dialog, the action focuses
-  // the dock Log's search box, which is the search the window
-  // has. The menu label is the honest one-word name; U2
-  // re-points the same action at the dialog.
+  // Find (U2): the action opens the Find dialog, a wildcard
+  // search over the session's instances, nets, pins, and
+  // files whose results locate through the session's
+  // generalized Locate. (In U1 the same action focused the
+  // dock Log's search box, the only search the window had;
+  // the log search itself is unchanged and still lives in
+  // the Log tab.)
   auto* find_action = new QAction("Find", this);
   find_action->setShortcut(QKeySequence::Find);
-  connect(find_action, &QAction::triggered, [this]() {
-    ShowDockTab(kLogDock);
-    log_search_->setFocus();
-    log_search_->selectAll();
-  });
+  connect(find_action, &QAction::triggered, [this]() { OpenFindDialog(); });
   edit_menu->addAction(find_action);
 
   QMenu* view_menu = menuBar()->addMenu("View");
@@ -594,6 +594,43 @@ void MainWindow::BuildMenus() {
     });
     window_menu->addAction(action);
   }
+}
+
+FindDialog* MainWindow::OpenFindDialog() {
+  if (find_dialog_ == nullptr) {
+    find_dialog_ = new FindDialog(view_, this);
+    // A Find result activation locates the object through
+    // the session's generalized Locate (U2) and refreshes, so
+    // the tree, the schematic, the Inspector, and the status
+    // bar all land on the found object. An instance, net, or
+    // pin lives on the Schematic surface (the level's diagram
+    // or leaf schematic); a file lives in the Code Editor.
+    find_dialog_->SetLocateCallback([this](const FindEntry& entry) {
+      switch (entry.kind) {
+        case FindEntry::Kind::kInstance:
+          view_.LocateInstance(entry.path);
+          ShowSubwindow(kSchematicTab);
+          break;
+        case FindEntry::Kind::kNet:
+          view_.LocateNet(entry.path, entry.name);
+          ShowSubwindow(kSchematicTab);
+          break;
+        case FindEntry::Kind::kPin:
+          view_.LocatePin(entry.path, entry.name);
+          ShowSubwindow(kSchematicTab);
+          break;
+        case FindEntry::Kind::kFile:
+          ShowSubwindow(kCodeEditorTab);
+          break;
+      }
+      Refresh();
+    });
+  }
+  find_dialog_->RunSearch();
+  find_dialog_->show();
+  find_dialog_->raise();
+  find_dialog_->activateWindow();
+  return find_dialog_;
 }
 
 void MainWindow::ShowSubwindow(int index) {
@@ -750,6 +787,7 @@ void MainWindow::Refresh() {
   view_.RefreshDiagram();
   view_.RefreshSchematic();
   view_.RefreshPanels();
+  view_.RefreshFind();
   view_.RefreshIssues();
   view_.RefreshTiming();
   view_.RefreshFloorplan();

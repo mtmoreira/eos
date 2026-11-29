@@ -11,6 +11,7 @@
 #include "eos/ui/clock_network.h"
 #include "eos/ui/console_entry.h"
 #include "eos/ui/diagram.h"
+#include "eos/ui/find.h"
 #include "eos/ui/floorplan.h"
 #include "eos/ui/hierarchy.h"
 #include "eos/ui/issues.h"
@@ -56,6 +57,7 @@
 #include "schematic_view.h"
 #include "floorplan_diagram.h"
 #include "hierarchy_browser.h"
+#include "find_dialog.h"
 #include "main_window.h"
 #include "panels_view.h"
 #include "schematic_diagram.h"
@@ -83,6 +85,9 @@ using eos::ui::DisplayInstance;
 using eos::ui::DisplayType;
 using eos::ui::FaninCone;
 using eos::ui::FanoutCone;
+using eos::ui::FindEntry;
+using eos::ui::FindModel;
+using eos::ui::FindQuery;
 using eos::ui::FinishModel;
 using eos::ui::FloorplanModel;
 using eos::ui::FloorplanRect;
@@ -853,6 +858,136 @@ TEST(BreadcrumbPaths, BuildsPrefixes) {
   // A trailing slash yields no empty component under the
   // getline split, so it is ignored: "top/" crumbs to "top".
   EXPECT_EQ(BreadcrumbPaths("top/"), std::vector<std::string>({"top"}));
+}
+
+TEST(FindModel, WildcardMatchBasics) {
+  using eos::ui::FindModel;
+  EXPECT_TRUE(FindModel::WildcardMatch("u_add", "u_add"));
+  EXPECT_TRUE(FindModel::WildcardMatch("*u_add*", "top_u_add_x"));
+  EXPECT_TRUE(FindModel::WildcardMatch("top/*", "top/u_mid"));
+  EXPECT_TRUE(FindModel::WildcardMatch("u_?dd", "u_add"));
+  EXPECT_TRUE(FindModel::WildcardMatch("*", ""));
+  EXPECT_TRUE(FindModel::WildcardMatch("", ""));
+  EXPECT_FALSE(FindModel::WildcardMatch("u_add", "u_adder"));
+  EXPECT_FALSE(FindModel::WildcardMatch("u_?dd", "u_ad"));
+  EXPECT_FALSE(FindModel::WildcardMatch("top/*", "top"));
+  EXPECT_FALSE(FindModel::WildcardMatch("", "x"));
+  // Case-sensitive: names in the session are.
+  EXPECT_FALSE(FindModel::WildcardMatch("U_ADD", "u_add"));
+}
+
+// The Find index over the nested hierarchy, the top diagram,
+// and a filelist panels record: the same fixtures the session
+// tests use, loaded into the models directly.
+struct FindFixture {
+  HierarchyModel hierarchy;
+  DiagramModel diagram;
+  SchematicModel schematic;
+  PanelsModel panels;
+  FindModel find;
+  FindFixture() {
+    EXPECT_TRUE(hierarchy.LoadPayload(kNestedPayload));
+    EXPECT_TRUE(diagram.LoadPayload(kDiagramTopPayload));
+    panels.parsed = true;
+    panels.top = "top";
+    panels.filelist_path = "design.f";
+    panels.filelist_files = {"rtl/top.v", "rtl/mid.v"};
+    find.Build(hierarchy, diagram, "top", schematic, panels);
+  }
+};
+
+int CountKind(const std::vector<FindEntry>& results, FindEntry::Kind kind) {
+  int count = 0;
+  for (const FindEntry& entry : results) {
+    if (entry.kind == kind) ++count;
+  }
+  return count;
+}
+
+TEST(FindModel, FindsInstanceByNameAndByPath) {
+  FindFixture fixture;
+  FindQuery by_name;
+  by_name.pattern = "*u_add*";
+  const std::vector<FindEntry> named = fixture.find.Search(by_name);
+  ASSERT_EQ(named.size(), 1u);
+  EXPECT_EQ(named[0].kind, FindEntry::Kind::kInstance);
+  EXPECT_EQ(named[0].name, "u_add");
+  EXPECT_EQ(named[0].path, "top/u_mid/u_add");
+  EXPECT_EQ(named[0].detail, "adder");
+  // A full-path pattern matches the path, not the name.
+  FindQuery by_path;
+  by_path.pattern = "top/u_mid/*";
+  const std::vector<FindEntry> pathed = fixture.find.Search(by_path);
+  ASSERT_EQ(pathed.size(), 1u);
+  EXPECT_EQ(pathed[0].path, "top/u_mid/u_add");
+}
+
+TEST(FindModel, FindsNetsAndPinsWithOwners) {
+  FindFixture fixture;
+  FindQuery query;
+  query.pattern = "sel";
+  const std::vector<FindEntry> results = fixture.find.Search(query);
+  // The net sel at the top level, then the pin sel on top and
+  // on u_ctrl (the diagram's duplicates of the hierarchy's
+  // ports collapse into the hierarchy's entries).
+  ASSERT_EQ(results.size(), 3u);
+  EXPECT_EQ(results[0].kind, FindEntry::Kind::kNet);
+  EXPECT_EQ(results[0].path, "top");
+  EXPECT_EQ(results[1].kind, FindEntry::Kind::kPin);
+  EXPECT_EQ(results[1].path, "top");
+  EXPECT_EQ(results[2].kind, FindEntry::Kind::kPin);
+  EXPECT_EQ(results[2].path, "top/u_ctrl");
+}
+
+TEST(FindModel, KindFiltersAndScope) {
+  FindFixture fixture;
+  FindQuery instances_only;
+  instances_only.pattern = "*";
+  instances_only.nets = false;
+  instances_only.pins = false;
+  instances_only.files = false;
+  EXPECT_EQ(fixture.find.Search(instances_only).size(), 4u);
+
+  // Scoped to u_mid's subtree: its two instances and their
+  // six pins; no nets (the diagram is the top level), no
+  // files (files live outside the hierarchy).
+  FindQuery scoped;
+  scoped.pattern = "*";
+  scoped.scope_path = "top/u_mid";
+  const std::vector<FindEntry> results = fixture.find.Search(scoped);
+  EXPECT_EQ(results.size(), 8u);
+  EXPECT_EQ(CountKind(results, FindEntry::Kind::kInstance), 2);
+  EXPECT_EQ(CountKind(results, FindEntry::Kind::kPin), 6);
+  EXPECT_EQ(CountKind(results, FindEntry::Kind::kFile), 0);
+}
+
+TEST(FindModel, FindsFilesByNameAndPath) {
+  FindFixture fixture;
+  FindQuery by_extension;
+  by_extension.pattern = "*.v";
+  by_extension.instances = false;
+  by_extension.nets = false;
+  by_extension.pins = false;
+  const std::vector<FindEntry> results = fixture.find.Search(by_extension);
+  ASSERT_EQ(results.size(), 2u);
+  EXPECT_EQ(results[0].path, "rtl/top.v");
+  EXPECT_EQ(results[0].detail, "filelist entry");
+  EXPECT_EQ(results[1].path, "rtl/mid.v");
+  FindQuery by_name;
+  by_name.pattern = "design.f";
+  const std::vector<FindEntry> named = fixture.find.Search(by_name);
+  ASSERT_EQ(named.size(), 1u);
+  EXPECT_EQ(named[0].kind, FindEntry::Kind::kFile);
+  EXPECT_EQ(named[0].detail, "filelist");
+}
+
+TEST(FindModel, NoMatchAndEmptyPattern) {
+  FindFixture fixture;
+  FindQuery query;
+  query.pattern = "zzz*";
+  EXPECT_TRUE(fixture.find.Search(query).empty());
+  query.pattern = "";
+  EXPECT_TRUE(fixture.find.Search(query).empty());
 }
 
 void RegisterBlocksCommand(CommandRegistry& registry,
@@ -3171,6 +3306,7 @@ TEST(GuiSessionView, InspectorRendersSelectedInstance) {
 #ifdef EOS_GUI_HAVE_QT6
 
 using eos::ui::BlockDiagram;
+using eos::ui::FindDialog;
 using eos::ui::MainWindow;
 using eos::ui::PanelsView;
 using eos::ui::PhysicalView;
@@ -7696,6 +7832,34 @@ TEST(PanelsView, LocateIssueSkipsHighlightForNonLeafLevel) {
   EXPECT_TRUE(refreshed);
 }
 
+// Edit > Find, end to end (U2): a Find for an instance path,
+// driven through the real dialog, selects the instance in
+// the hierarchy, fills the Inspector with its module, and
+// lands the window on the Schematic subwindow.
+TEST(MainWindowFind, FindInstanceSelectsItAndFillsInspector) {
+  OutlineTestApp();
+  CommandRegistry registry;
+  RegisterHierarchyCommand(registry, kNestedPayload, true);
+  RegisterBlocksCommand(registry, nullptr);
+  RegisterSchematicCommand(registry, nullptr);
+  CommandContext context;
+  context.synth.elaborated = true;
+  context.synth.top_cell = "top";
+  SessionView view(registry, context);
+  MainWindow window(view);
+  FindDialog* dialog = window.OpenFindDialog();
+  ASSERT_NE(dialog, nullptr);
+  dialog->SetPattern("top/u_mid/u_add");
+  ASSERT_EQ(dialog->ResultCount(), 1);
+  dialog->ActivateResult(0);
+  EXPECT_EQ(view.SelectedHierarchyPath(), "top/u_mid/u_add");
+  EXPECT_EQ(view.Selection().Current().kind, Selection::Kind::kInstance);
+  EXPECT_EQ(view.Selection().Current().path, "top/u_mid/u_add");
+  EXPECT_NE(window.InspectorText().find("module: adder"),
+            std::string::npos);
+  EXPECT_EQ(window.CurrentTab(), 1);
+}
+
 #endif  // EOS_GUI_HAVE_QT6
 
 TEST(GuiSessionView, RefreshIssuesPopulatesModelWithoutEcho) {
@@ -7710,6 +7874,88 @@ TEST(GuiSessionView, RefreshIssuesPopulatesModelWithoutEcho) {
   ASSERT_EQ(view.Issues().Issues().size(), 3u);
   EXPECT_EQ(view.Issues().ErrorCount(), 1);
   EXPECT_TRUE(view.EchoLog().empty());
+}
+
+// The generalized Locate (U2): LocateInstance is the
+// navigation PanelsView::LocateIssue used to do inline, so
+// its observable state is the same state those tests judge.
+TEST(GuiSessionView, LocateInstanceNavigatesAndSelects) {
+  CommandRegistry registry;
+  RegisterHierarchyCommand(registry, kNestedPayload, true);
+  RegisterBlocksCommand(registry, nullptr);
+  RegisterSchematicCommand(registry, nullptr);
+  CommandContext context;
+  context.synth.elaborated = true;
+  context.synth.top_cell = "top";
+  SessionView view(registry, context);
+  view.RefreshHierarchy();
+  EXPECT_TRUE(view.LocateInstance("top/u_mid/u_add"));
+  EXPECT_EQ(view.DiagramLevel(), "top/u_mid/u_add");
+  EXPECT_TRUE(view.DiagramLevelIsLeaf());
+  EXPECT_EQ(view.SelectedHierarchyPath(), "top/u_mid/u_add");
+  EXPECT_EQ(view.Selection().Current().kind, Selection::Kind::kInstance);
+  EXPECT_EQ(view.Selection().Current().path, "top/u_mid/u_add");
+  // An unknown path changes nothing.
+  EXPECT_FALSE(view.LocateInstance("top/nope"));
+  EXPECT_EQ(view.DiagramLevel(), "top/u_mid/u_add");
+  EXPECT_EQ(view.SelectedHierarchyPath(), "top/u_mid/u_add");
+}
+
+TEST(GuiSessionView, LocateNetPublishesNetSelection) {
+  CommandRegistry registry;
+  RegisterHierarchyCommand(registry, kNestedPayload, true);
+  RegisterBlocksCommand(registry, nullptr);
+  RegisterSchematicCommand(registry, nullptr);
+  CommandContext context;
+  context.synth.elaborated = true;
+  context.synth.top_cell = "top";
+  SessionView view(registry, context);
+  view.RefreshHierarchy();
+  view.RefreshDiagram();
+  EXPECT_TRUE(view.LocateNet("top", "m"));
+  // The hierarchy keeps the owning level; the shared
+  // selection is the net itself.
+  EXPECT_EQ(view.SelectedHierarchyPath(), "top");
+  EXPECT_EQ(view.Selection().Current().kind, Selection::Kind::kNet);
+  EXPECT_EQ(view.Selection().Current().net, "m");
+  EXPECT_FALSE(view.LocateNet("top/nope", "m"));
+  EXPECT_EQ(view.Selection().Current().net, "m");
+}
+
+TEST(GuiSessionView, LocatePinPublishesPinSelection) {
+  CommandRegistry registry;
+  RegisterHierarchyCommand(registry, kNestedPayload, true);
+  RegisterBlocksCommand(registry, nullptr);
+  RegisterSchematicCommand(registry, nullptr);
+  CommandContext context;
+  context.synth.elaborated = true;
+  context.synth.top_cell = "top";
+  SessionView view(registry, context);
+  view.RefreshHierarchy();
+  EXPECT_TRUE(view.LocatePin("top/u_mid", "y"));
+  EXPECT_EQ(view.SelectedHierarchyPath(), "top/u_mid");
+  EXPECT_EQ(view.Selection().Current().kind, Selection::Kind::kPin);
+  EXPECT_EQ(view.Selection().Current().path, "top/u_mid");
+  EXPECT_EQ(view.Selection().Current().target, "y");
+  EXPECT_FALSE(view.LocatePin("top/nope", "y"));
+}
+
+TEST(GuiSessionView, RefreshFindBuildsIndexFromModels) {
+  CommandRegistry registry;
+  RegisterHierarchyCommand(registry, kNestedPayload, true);
+  RegisterBlocksCommand(registry, nullptr);
+  CommandContext context;
+  context.synth.elaborated = true;
+  context.synth.top_cell = "top";
+  SessionView view(registry, context);
+  view.RefreshHierarchy();
+  view.RefreshDiagram();
+  view.RefreshFind();
+  FindQuery query;
+  query.pattern = "*u_add*";
+  const std::vector<FindEntry> results = view.Find().Search(query);
+  ASSERT_EQ(results.size(), 1u);
+  EXPECT_EQ(results[0].path, "top/u_mid/u_add");
 }
 
 TEST(GuiSessionView, RefreshIssuesRunsCheckOncePerDesign) {
