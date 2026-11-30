@@ -16,6 +16,7 @@ add_library(eda_ui_gui STATIC
   src/finish.cc
   src/find.cc
   src/gds.cc
+  src/layout_layers.cc
   src/route.cc
   src/console_entry.cc
   src/diagram.cc
@@ -44,10 +45,8 @@ if(Qt6_FOUND)
     src/schematic_view.cc
     src/physical_view.cc
     src/panel_text.cc
-    src/floorplan_diagram.cc
-    src/placement_diagram.cc
-    src/route_diagram.cc
-    src/gds_diagram.cc
+    src/layer_palette_view.cc
+    src/layout_view.cc
     src/schematic_diagram.cc
     src/panels_view.cc
     src/splash_screen.cc

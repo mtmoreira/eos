@@ -19,6 +19,7 @@
 #include "eos/ui/floorplan.h"
 #include "eos/ui/hierarchy.h"
 #include "eos/ui/issues.h"
+#include "eos/ui/layout_layers.h"
 #include "eos/ui/panels.h"
 #include "eos/ui/registry.h"
 #include "eos/ui/schematic.h"
@@ -45,6 +46,7 @@
 #include <QGraphicsItem>
 #include <QGraphicsLineItem>
 #include <QGraphicsPathItem>
+#include <QGraphicsPolygonItem>
 #include <QGraphicsRectItem>
 #include <QGraphicsScene>
 #include <QGraphicsSceneMouseEvent>
@@ -60,9 +62,10 @@
 #include "code_editor_view.h"
 #include "panel_text.h"
 #include "physical_view.h"
+#include "layer_palette_view.h"
+#include "layout_view.h"
 #include "schematic_view.h"
 #include "timing_paths_view.h"
-#include "floorplan_diagram.h"
 #include "hierarchy_browser.h"
 #include "find_dialog.h"
 #include "main_window.h"
@@ -102,8 +105,14 @@ using eos::ui::FindQuery;
 using eos::ui::FinishModel;
 using eos::ui::FloorplanModel;
 using eos::ui::FloorplanRect;
-using eos::ui::GdsDiagram;
 using eos::ui::GdsModel;
+using eos::ui::LayerPaletteView;
+using eos::ui::LayoutGdsRowName;
+using eos::ui::LayoutLayerModel;
+using eos::ui::LayoutLayerRow;
+using eos::ui::LayoutStipple;
+using eos::ui::LayoutViaRowName;
+using eos::ui::LayoutView;
 using eos::ui::PlacementModel;
 using eos::ui::PlacementRect;
 using eos::ui::RouteLayer;
@@ -111,7 +120,6 @@ using eos::ui::RouteModel;
 using eos::ui::RouteRect;
 using eos::ui::RouteSegment;
 using eos::ui::RouteViaPoint;
-using eos::ui::RouteDiagram;
 using eos::ui::GateSymbol;
 using eos::ui::GuiIssue;
 using eos::ui::HierarchyModel;
@@ -2686,6 +2694,31 @@ const char kRouteSummaryNoSlackPayload[] =
     "sta_note sta_slack_ns=unavailable (scene func_tt: could not "
     "read SDC file)\n";
 
+// F6: the clocked demo's route shape: the full ten-metal
+// stack (em1..em10, 185 of 185 nets routed, 520 guides), two
+// wires and one via, for the palette model tests. The routed
+// count is the run's net count, not the wire count, so it
+// stands with two wire lines and no unwired lines.
+const char kDemoStackRoutePayload[] =
+    "route routed=185 total=185 guides=520 overflow=0 violations=0 "
+    "detailed_iterations=2 detailed_bound=64 stopped_at_bound=false "
+    "liberty_corner=tt die=0,0,86000,86000 core=0,0,86000,83200\n"
+    "layer number=1 name=em1 capacity=1720 usage=155 overflow=0\n"
+    "layer number=2 name=em2 capacity=424 usage=109 overflow=0\n"
+    "layer number=3 name=em3 capacity=424 usage=0 overflow=0\n"
+    "layer number=4 name=em4 capacity=424 usage=0 overflow=0\n"
+    "layer number=5 name=em5 capacity=424 usage=0 overflow=0\n"
+    "layer number=6 name=em6 capacity=424 usage=0 overflow=0\n"
+    "layer number=7 name=em7 capacity=424 usage=0 overflow=0\n"
+    "layer number=8 name=em8 capacity=424 usage=0 overflow=0\n"
+    "layer number=9 name=em9 capacity=424 usage=0 overflow=0\n"
+    "layer number=10 name=em10 capacity=424 usage=0 overflow=0\n"
+    "wire net=clk layer=em1 width=200 "
+    "points=100,100,400,100,400,400\n"
+    "wire net=div_q layer=em2 width=200 points=200,200,200,500\n"
+    "via net=clk layers=em1-em2 x=400 y=100\n"
+    "slack scene=func_tt worst_slack_ns=1.25\n";
+
 // F7: the recorded extract run as extract_summary reports
 // it before the extracted comparison exists: the header with
 // the counts and both paths, and the run's finite estimated
@@ -3558,6 +3591,245 @@ TEST(GuiSessionView, InspectorRendersSelectedInstance) {
   EXPECT_EQ(view.Inspector().Summary(), "top/u_mid");
 }
 
+// The clocked demo's models at fixture scale, for the
+// palette model tests: the ten-metal route, the GDS census,
+// the floorplan, the placement, and the signoff verdicts.
+struct LayoutDemoModels {
+  RouteModel route;
+  GdsModel gds;
+  FloorplanModel floorplan;
+  PlacementModel placement;
+  SignoffModel signoff;
+  LayoutDemoModels() {
+    EXPECT_TRUE(route.LoadPayload(kDemoStackRoutePayload));
+    EXPECT_TRUE(gds.LoadPayload(kGdsSummaryPayload));
+    EXPECT_TRUE(floorplan.LoadPayload(kFloorplanPayload));
+    EXPECT_TRUE(placement.LoadPayload(kPlacementPayload));
+    EXPECT_TRUE(signoff.LoadPayload(kSignoffPayload));
+  }
+  LayoutLayerModel Layers() const {
+    LayoutLayerModel layers;
+    layers.Rebuild(route, gds, floorplan, placement, signoff);
+    return layers;
+  }
+};
+
+std::vector<std::string> LayerRowNames(const LayoutLayerModel& layers,
+                                       const std::string& group) {
+  std::vector<std::string> names;
+  for (const LayoutLayerRow* row : layers.RowsInGroup(group)) {
+    names.push_back(row->name);
+  }
+  return names;
+}
+
+std::vector<std::string> VisibleRowNames(const LayoutLayerModel& layers) {
+  std::vector<std::string> names;
+  for (const LayoutLayerRow& row : layers.Rows()) {
+    if (row.visible) names.push_back(row.group + "/" + row.name);
+  }
+  return names;
+}
+
+// U6a: the palette model generates the clocked demo's rows
+// from the session's models, in stack order, with no FEOL
+// group (the mock tech carries no FEOL layers).
+TEST(LayoutLayerModel, DemoStackRowsInOrder) {
+  LayoutDemoModels models;
+  LayoutLayerModel layers = models.Layers();
+  EXPECT_EQ(layers.GroupNames(),
+            (std::vector<std::string>{"BEOL", "Floorplan+Annotation",
+                                      "Verification"}));
+  EXPECT_EQ(LayerRowNames(layers, "BEOL"),
+            (std::vector<std::string>{
+                "em1", "via1", "em2", "via2", "em3", "via3", "em4",
+                "via4", "em5", "via5", "em6", "via6", "em7", "via7",
+                "em8", "via8", "em9", "via9", "em10"}));
+  EXPECT_EQ(LayerRowNames(layers, "Floorplan+Annotation"),
+            (std::vector<std::string>{"die", "core", "rows", "pins",
+                                      "instances"}));
+  EXPECT_EQ(LayerRowNames(layers, "Verification"),
+            (std::vector<std::string>{"m1", "m2", "via", "lvs"}));
+  EXPECT_EQ(layers.Rows().size(), 28u);
+  EXPECT_EQ(layers.Preset(), "");
+  // Every row is visible by default; metals are solid, vias
+  // are cross-hatched, annotation rows are outlines.
+  for (const LayoutLayerRow& row : layers.Rows()) {
+    EXPECT_TRUE(row.visible) << row.group << "/" << row.name;
+    EXPECT_TRUE(row.selectable) << row.group << "/" << row.name;
+    EXPECT_FALSE(row.locked) << row.group << "/" << row.name;
+  }
+  const LayoutLayerRow* em1 = layers.Find("BEOL", "em1");
+  ASSERT_NE(em1, nullptr);
+  EXPECT_EQ(em1->kind, "metal");
+  EXPECT_EQ(em1->stipple, LayoutStipple::kSolid);
+  const LayoutLayerRow* via1 = layers.Find("BEOL", "via1");
+  ASSERT_NE(via1, nullptr);
+  EXPECT_EQ(via1->kind, "via");
+  EXPECT_EQ(via1->stipple, LayoutStipple::kCross);
+  const LayoutLayerRow* rows = layers.Find("Floorplan+Annotation", "rows");
+  ASSERT_NE(rows, nullptr);
+  EXPECT_EQ(rows->stipple, LayoutStipple::kOutline);
+  EXPECT_EQ(layers.Find("FEOL", "m1"), nullptr);
+}
+
+// U6a: the presets flip exactly their judged row sets, an
+// unknown preset changes nothing, and a manual visibility
+// change clears the preset to custom.
+TEST(LayoutLayerModel, PresetsFlipExactRowSets) {
+  LayoutDemoModels models;
+  LayoutLayerModel layers = models.Layers();
+  ASSERT_TRUE(layers.ApplyPreset("floorplan"));
+  EXPECT_EQ(layers.Preset(), "floorplan");
+  EXPECT_EQ(VisibleRowNames(layers),
+            (std::vector<std::string>{
+                "Floorplan+Annotation/die", "Floorplan+Annotation/core",
+                "Floorplan+Annotation/rows",
+                "Floorplan+Annotation/pins"}));
+  ASSERT_TRUE(layers.ApplyPreset("placed"));
+  EXPECT_EQ(layers.Preset(), "placed");
+  EXPECT_EQ(VisibleRowNames(layers),
+            (std::vector<std::string>{
+                "Floorplan+Annotation/die", "Floorplan+Annotation/core",
+                "Floorplan+Annotation/rows",
+                "Floorplan+Annotation/pins",
+                "Floorplan+Annotation/instances"}));
+  ASSERT_TRUE(layers.ApplyPreset("routed"));
+  EXPECT_EQ(layers.Preset(), "routed");
+  EXPECT_EQ(VisibleRowNames(layers).size(), 28u);
+  ASSERT_TRUE(layers.ApplyPreset("gds"));
+  EXPECT_EQ(layers.Preset(), "gds");
+  EXPECT_EQ(VisibleRowNames(layers).size(), 27u);
+  EXPECT_FALSE(
+      layers.Find("Floorplan+Annotation", "rows")->visible);
+  ASSERT_TRUE(layers.ApplyPreset("drc"));
+  EXPECT_EQ(layers.Preset(), "drc");
+  EXPECT_EQ(VisibleRowNames(layers).size(), 25u);
+  EXPECT_TRUE(layers.Find("Floorplan+Annotation", "die")->visible);
+  EXPECT_TRUE(layers.Find("Floorplan+Annotation", "core")->visible);
+  EXPECT_FALSE(
+      layers.Find("Floorplan+Annotation", "rows")->visible);
+  EXPECT_FALSE(
+      layers.Find("Floorplan+Annotation", "pins")->visible);
+  EXPECT_FALSE(
+      layers.Find("Floorplan+Annotation", "instances")->visible);
+  EXPECT_TRUE(layers.Find("BEOL", "em1")->visible);
+  EXPECT_TRUE(layers.Find("Verification", "m1")->visible);
+  EXPECT_TRUE(layers.Find("Verification", "lvs")->visible);
+  EXPECT_FALSE(layers.ApplyPreset("bogus"));
+  EXPECT_EQ(layers.Preset(), "drc");
+  ASSERT_TRUE(layers.SetVisible("BEOL", "em1", false));
+  EXPECT_EQ(layers.Preset(), "");
+  EXPECT_FALSE(layers.Find("BEOL", "em1")->visible);
+}
+
+// U6a: AV/NV/AS/NS over every row, solo with restore, and
+// the entry layer.
+TEST(LayoutLayerModel, AvNvAsNsAndSolo) {
+  LayoutDemoModels models;
+  LayoutLayerModel layers = models.Layers();
+  layers.NoneVisible();
+  EXPECT_EQ(layers.Preset(), "");
+  for (const LayoutLayerRow& row : layers.Rows()) {
+    EXPECT_FALSE(row.visible) << row.group << "/" << row.name;
+  }
+  layers.AllVisible();
+  for (const LayoutLayerRow& row : layers.Rows()) {
+    EXPECT_TRUE(row.visible) << row.group << "/" << row.name;
+  }
+  layers.NoneSelectable();
+  for (const LayoutLayerRow& row : layers.Rows()) {
+    EXPECT_FALSE(row.selectable) << row.group << "/" << row.name;
+  }
+  layers.AllSelectable();
+  for (const LayoutLayerRow& row : layers.Rows()) {
+    EXPECT_TRUE(row.selectable) << row.group << "/" << row.name;
+  }
+  ASSERT_TRUE(layers.SetSolo("BEOL", "em2"));
+  EXPECT_TRUE(layers.SoloActive());
+  EXPECT_EQ(VisibleRowNames(layers),
+            (std::vector<std::string>{"BEOL/em2"}));
+  layers.ClearSolo();
+  EXPECT_FALSE(layers.SoloActive());
+  EXPECT_EQ(VisibleRowNames(layers).size(), 28u);
+  EXPECT_FALSE(layers.SetSolo("BEOL", "em99"));
+  EXPECT_FALSE(layers.SoloActive());
+  ASSERT_TRUE(layers.SetEntryLayer("em2"));
+  EXPECT_EQ(layers.EntryLayer(), "em2");
+  EXPECT_FALSE(layers.SetEntryLayer("em99"));
+  EXPECT_EQ(layers.EntryLayer(), "em2");
+  layers.ClearEntryLayer();
+  EXPECT_EQ(layers.EntryLayer(), "");
+}
+
+// U6a: a rebuild preserves per-row state, applies the
+// active preset to new rows only, and drops the entry layer
+// when its row goes away.
+TEST(LayoutLayerModel, RebuildPreservesState) {
+  RouteModel two_layer;
+  ASSERT_TRUE(two_layer.LoadPayload(kRouteSummaryPayload));
+  LayoutLayerModel layers;
+  layers.Rebuild(two_layer, GdsModel(), FloorplanModel(),
+                 PlacementModel(), SignoffModel());
+  EXPECT_EQ(LayerRowNames(layers, "BEOL"),
+            (std::vector<std::string>{"em1", "via1", "em2"}));
+  ASSERT_TRUE(layers.SetVisible("BEOL", "em2", false));
+  EXPECT_EQ(layers.Preset(), "");
+  // The ten-metal rebuild: em2 keeps its manual hide, the
+  // new rows take the default (visible, no preset active).
+  RouteModel ten_layer;
+  ASSERT_TRUE(ten_layer.LoadPayload(kDemoStackRoutePayload));
+  layers.Rebuild(ten_layer, GdsModel(), FloorplanModel(),
+                 PlacementModel(), SignoffModel());
+  EXPECT_FALSE(layers.Find("BEOL", "em2")->visible);
+  EXPECT_TRUE(layers.Find("BEOL", "em3")->visible);
+  EXPECT_TRUE(layers.Find("BEOL", "via2")->visible);
+  // A preset applies to the surviving rows, and the rebuild
+  // keeps it: back on two layers, every row is visible.
+  ASSERT_TRUE(layers.ApplyPreset("routed"));
+  layers.Rebuild(two_layer, GdsModel(), FloorplanModel(),
+                 PlacementModel(), SignoffModel());
+  EXPECT_EQ(layers.Preset(), "routed");
+  EXPECT_EQ(LayerRowNames(layers, "BEOL"),
+            (std::vector<std::string>{"em1", "via1", "em2"}));
+  for (const LayoutLayerRow& row : layers.Rows()) {
+    EXPECT_TRUE(row.visible) << row.group << "/" << row.name;
+  }
+  // The entry layer survives a rebuild that keeps its row,
+  // and clears when the rows go away.
+  ASSERT_TRUE(layers.SetEntryLayer("em2"));
+  layers.Rebuild(ten_layer, GdsModel(), FloorplanModel(),
+                 PlacementModel(), SignoffModel());
+  EXPECT_EQ(layers.EntryLayer(), "em2");
+  layers.Rebuild(RouteModel(), GdsModel(), FloorplanModel(),
+                 PlacementModel(), SignoffModel());
+  EXPECT_TRUE(layers.Rows().empty());
+  EXPECT_EQ(layers.EntryLayer(), "");
+}
+
+// U6a: the via name derivation and the GDS display name,
+// the two names the model and the canvas share.
+TEST(LayoutLayerModel, ViaAndGdsRowNames) {
+  EXPECT_EQ(LayoutViaRowName("em1"), "via1");
+  EXPECT_EQ(LayoutViaRowName("em10"), "via10");
+  EXPECT_EQ(LayoutViaRowName("metal"), "");
+  EXPECT_EQ(LayoutGdsRowName("em1", 1), "em1");
+  EXPECT_EQ(LayoutGdsRowName("", 7), "gds7");
+}
+
+// U6a: with no route model, the BEOL rows come from the GDS
+// census alone, in GDS number order.
+TEST(LayoutLayerModel, GdsOnlyRows) {
+  GdsModel gds;
+  ASSERT_TRUE(gds.LoadPayload(kGdsSummaryPayload));
+  LayoutLayerModel layers;
+  layers.Rebuild(RouteModel(), gds, FloorplanModel(), PlacementModel(),
+                 SignoffModel());
+  EXPECT_EQ(layers.GroupNames(), (std::vector<std::string>{"BEOL"}));
+  EXPECT_EQ(LayerRowNames(layers, "BEOL"),
+            (std::vector<std::string>{"em1", "via1", "em2"}));
+}
+
 #ifdef EOS_GUI_HAVE_QT6
 
 using eos::ui::BlockDiagram;
@@ -3569,8 +3841,6 @@ using eos::ui::RenderExtractText;
 using eos::ui::RenderResultsText;
 using eos::ui::RenderTimingText;
 using eos::ui::SchematicView;
-using eos::ui::FloorplanDiagram;
-using eos::ui::PlacementDiagram;
 using eos::ui::SchematicDiagram;
 using eos::ui::TimingPathsView;
 using eos::ui::HierarchyBrowser;
@@ -6187,19 +6457,27 @@ struct OutlineFloorplanView {
   }
 };
 
-TEST(FloorplanOutline, DrawsDieCoreRowsAndPins) {
+// Builds the palette model for a session view: the same
+// rebuild PhysicalView runs on refresh. The model outlives
+// the canvas, which reads it by reference.
+LayoutLayerModel LayoutLayersFor(SessionView& view) {
+  LayoutLayerModel layers;
+  layers.Rebuild(view.Route(), view.Gds(), view.Floorplan(),
+                 view.Placement(), view.Signoff());
+  return layers;
+}
+
+TEST(LayoutView, DrawsDieCoreRowsAndPins) {
   OutlineFloorplanView fixture;
   ASSERT_TRUE(fixture.view.Floorplan().Loaded());
-  FloorplanDiagram diagram(fixture.view);
-  diagram.show();
+  LayoutLayerModel layers = LayoutLayersFor(fixture.view);
+  LayoutView canvas(fixture.view, layers);
+  canvas.show();
   QApplication::processEvents();
-  diagram.Refresh();
+  canvas.Refresh();
   QApplication::processEvents();
-  const QGraphicsScene* scene = diagram.Scene();
+  const QGraphicsScene* scene = canvas.Scene();
   ASSERT_NE(scene, nullptr);
-  EXPECT_EQ(diagram.CountsText(),
-            "Die: 0,0,5000,5000\nCore: 0,0,5000,5000\nRows: 1\n"
-            "Track grids: 10\nIO placed: 6 / 6");
   const std::vector<QGraphicsRectItem*> rects =
       OutlineSceneItems<QGraphicsRectItem>(scene);
   // Die, core, one row, six pin outlines, six pin hover rects.
@@ -6216,7 +6494,11 @@ TEST(FloorplanOutline, DrawsDieCoreRowsAndPins) {
       continue;
     }
     // Rows are grey by design; die, core, and pins are white.
-    if (rect->pen().color() == Qt::gray &&
+    // The rows row carries the palette color (128,128,128):
+    // QColor(Qt::gray) is (160,160,164) on this Qt6 build,
+    // so the test asserts the model's exact color, not the
+    // Qt enum.
+    if (rect->pen().color() == QColor(128, 128, 128) &&
         OutlineRectNear(rect->rect(), QRectF(0, -3200, 5000, 3200))) {
       ++rows;
       continue;
@@ -6255,21 +6537,21 @@ TEST(FloorplanOutline, DrawsDieCoreRowsAndPins) {
   EXPECT_EQ(names, (std::vector<std::string>{"a", "b", "c", "d", "y1", "y2"}));
 }
 
-TEST(FloorplanOutline, EmptyPlaceholderIsWhite) {
+TEST(LayoutView, EmptyPlaceholderIsWhite) {
   OutlineTestApp();
   CommandRegistry registry;
   CommandContext context;
   SessionView view(registry, context);
-  FloorplanDiagram diagram(view);
-  diagram.Refresh();
+  LayoutLayerModel layers = LayoutLayersFor(view);
+  LayoutView canvas(view, layers);
+  canvas.Refresh();
   const std::vector<QGraphicsSimpleTextItem*> texts =
-      OutlineSceneItems<QGraphicsSimpleTextItem>(diagram.Scene());
+      OutlineSceneItems<QGraphicsSimpleTextItem>(canvas.Scene());
   ASSERT_EQ(texts.size(), 1u);
   EXPECT_EQ(texts[0]->text().toStdString(),
-            "(no floorplan yet: run eos::floorplan first)");
+            "(no layout yet: run floorplan, place, route, or finish "
+            "to see the layout.)");
   EXPECT_EQ(texts[0]->brush().color(), Qt::white);
-  EXPECT_EQ(diagram.CountsText(),
-            "(no floorplan yet: run eos::floorplan first)");
 }
 
 struct OutlinePlacementView {
@@ -6283,38 +6565,28 @@ struct OutlinePlacementView {
   }
 };
 
-TEST(PlacementOutline, DrawsDieCoreAndInstances) {
+TEST(LayoutView, DrawsDieCoreAndInstances) {
   OutlinePlacementView fixture;
   ASSERT_TRUE(fixture.view.Placement().Loaded());
-  PlacementDiagram diagram(fixture.view);
-  diagram.show();
+  LayoutLayerModel layers = LayoutLayersFor(fixture.view);
+  LayoutView canvas(fixture.view, layers);
+  canvas.show();
   QApplication::processEvents();
-  diagram.Refresh();
+  canvas.Refresh();
   QApplication::processEvents();
-  const QGraphicsScene* scene = diagram.Scene();
+  const QGraphicsScene* scene = canvas.Scene();
   ASSERT_NE(scene, nullptr);
-  EXPECT_EQ(diagram.CountsText(),
-            "Die: 0,0,5000,5000\nCore: 0,0,5000,3200\nPlaced: 4 / 4\n"
-            "HPWL: 12345\nOverlaps: 0\nfunc_tt worst slack: 0.05 ns\n"
-            "Masters:\nAND2: 3\nBUF: 1");
   const std::vector<QGraphicsRectItem*> rects =
       OutlineSceneItems<QGraphicsRectItem>(scene);
-  // Die, core, four instance outlines, four instance hover rects.
-  EXPECT_EQ(rects.size(), 10u);
+  // Die, core, four instance outlines. The instances share
+  // the palette row's color now: the row is the color
+  // authority, so the per-master colors of the retired
+  // placement canvas are gone by design.
+  EXPECT_EQ(rects.size(), 6u);
   std::size_t die = 0;
   std::size_t core = 0;
   std::size_t instances = 0;
-  std::size_t hover = 0;
-  // Scene items come back in stacking order, not payload
-  // order, so instance colors are keyed by the rect's left
-  // edge, which identifies the instance: u1 at 200, u2 at 900,
-  // u3 at 1600 (all AND2), u4 at 2300 (BUF).
-  std::map<qreal, QColor> color_by_left;
   for (const QGraphicsRectItem* rect : rects) {
-    if (rect->pen().style() == Qt::NoPen) {
-      ++hover;
-      continue;
-    }
     if (rect->pen().widthF() == 2 &&
         OutlineRectNear(rect->rect(), QRectF(0, -5000, 5000, 5000))) {
       EXPECT_EQ(rect->pen().color(), Qt::white);
@@ -6329,25 +6601,18 @@ TEST(PlacementOutline, DrawsDieCoreAndInstances) {
     } else if (rect->pen().widthF() == 1 &&
                std::abs(rect->rect().width() - 460) < 0.01 &&
                std::abs(rect->rect().height() - 2720) < 0.01) {
-      // Instance rectangles carry their master's color on the
-      // outline and a light fill of the same color.
+      // Instance rectangles carry the instances row's color
+      // on the outline and a light fill of the same color.
+      EXPECT_EQ(rect->pen().color(), QColor(160, 160, 160));
       EXPECT_EQ(rect->brush().color().alpha(), 64);
       EXPECT_EQ(rect->brush().color().rgb(),
                 rect->pen().color().rgb());
-      color_by_left[rect->rect().left()] = rect->pen().color();
       ++instances;
     }
   }
   EXPECT_EQ(die, 1u);
   EXPECT_EQ(core, 1u);
   EXPECT_EQ(instances, 4u);
-  EXPECT_EQ(hover, 4u);
-  // Same master, same color; different masters, different
-  // colors.
-  ASSERT_EQ(color_by_left.size(), 4u);
-  EXPECT_EQ(color_by_left[200], color_by_left[900]);
-  EXPECT_EQ(color_by_left[200], color_by_left[1600]);
-  EXPECT_NE(color_by_left[200], color_by_left[2300]);
   // Every instance is labelled by name, in white text.
   const std::vector<QGraphicsSimpleTextItem*> texts =
       OutlineSceneItems<QGraphicsSimpleTextItem>(scene);
@@ -6361,23 +6626,6 @@ TEST(PlacementOutline, DrawsDieCoreAndInstances) {
   }
   std::sort(names.begin(), names.end());
   EXPECT_EQ(names, (std::vector<std::string>{"u1", "u2", "u3", "u4"}));
-}
-
-TEST(PlacementOutline, EmptyPlaceholderIsWhite) {
-  OutlineTestApp();
-  CommandRegistry registry;
-  CommandContext context;
-  SessionView view(registry, context);
-  PlacementDiagram diagram(view);
-  diagram.Refresh();
-  const std::vector<QGraphicsSimpleTextItem*> texts =
-      OutlineSceneItems<QGraphicsSimpleTextItem>(diagram.Scene());
-  ASSERT_EQ(texts.size(), 1u);
-  EXPECT_EQ(texts[0]->text().toStdString(),
-            "(no placement yet: run eos::place first)");
-  EXPECT_EQ(texts[0]->brush().color(), Qt::white);
-  EXPECT_EQ(diagram.CountsText(),
-            "(no placement yet: run eos::place first)");
 }
 
 TEST(SchematicOutline, HighlightGatePublishesSelectionForRefresh) {
@@ -7392,6 +7640,11 @@ TEST(MainWindowAutoNav, RouteRunShowsRouteCanvas) {
   EXPECT_EQ(fixture.view.RouteStep(), StepStatus::kDone);
   EXPECT_TRUE(fixture.view.ShowingRoute());
   EXPECT_EQ(window.CurrentTab(), 2);
+  // U6a re-pin: the route dispatch activates the Layout
+  // subwindow with the routed preset and the routed source.
+  EXPECT_EQ(window.Physical()->Preset(), "routed");
+  EXPECT_EQ(window.Physical()->Layout()->ViewSource(),
+            LayoutView::Source::kRouted);
   // Move away through the Window menu's Schematic action
   // (it clears the center flags), then take the Route step
   // back to the routing canvas.
@@ -7403,6 +7656,7 @@ TEST(MainWindowAutoNav, RouteRunShowsRouteCanvas) {
   ASSERT_NE(route_step, nullptr);
   route_step->click();
   EXPECT_TRUE(fixture.view.ShowingRoute());
+  EXPECT_EQ(window.Physical()->Preset(), "routed");
 }
 
 // F7: a console extract_parasitics lands on the Timing
@@ -7449,6 +7703,14 @@ TEST(MainWindowAutoNav, FinishRunShowsGdsCanvas) {
   EXPECT_EQ(fixture.view.FinishStep(), StepStatus::kDone);
   EXPECT_TRUE(fixture.view.Finish().Loaded());
   EXPECT_TRUE(fixture.view.ShowingGds());
+  // U6a re-pin: the finish dispatch activates the Layout
+  // subwindow with the gds preset and the GDS source, even
+  // before the export lands (the canvas shows the GDS
+  // placeholder until write_gds runs).
+  EXPECT_EQ(window.CurrentTab(), 2);
+  EXPECT_EQ(window.Physical()->Preset(), "gds");
+  EXPECT_EQ(window.Physical()->Layout()->ViewSource(),
+            LayoutView::Source::kGds);
 }
 
 // F8: a console write_gds lands on the center GDS canvas
@@ -7463,6 +7725,11 @@ TEST(MainWindowAutoNav, WriteGdsShowsGdsCanvas) {
   EXPECT_EQ(fixture.view.GdsStep(), StepStatus::kDone);
   EXPECT_TRUE(fixture.view.Gds().Loaded());
   EXPECT_TRUE(fixture.view.ShowingGds());
+  // U6a re-pin: the export lands on the GDS preset and the
+  // GDS source.
+  EXPECT_EQ(window.Physical()->Preset(), "gds");
+  EXPECT_EQ(window.Physical()->Layout()->ViewSource(),
+            LayoutView::Source::kGds);
 }
 
 // F8: the Finish stage button shows the GDS canvas too:
@@ -7491,6 +7758,9 @@ TEST(MainWindowAutoNav, FinishStepShowsGdsCanvas) {
   ASSERT_NE(finish_step, nullptr);
   finish_step->click();
   EXPECT_TRUE(fixture.view.ShowingGds());
+  EXPECT_EQ(window.Physical()->Preset(), "gds");
+  EXPECT_EQ(window.Physical()->Layout()->ViewSource(),
+            LayoutView::Source::kGds);
 }
 
 // F11: the stepper covers the whole flow: eleven step
@@ -7694,10 +7964,16 @@ TEST(MainWindowAutoNav, StepperCanvasStepClicksLand) {
   ASSERT_NE(floorplan_step, nullptr);
   floorplan_step->click();
   EXPECT_TRUE(fixture.view.ShowingFloorplan());
+  // U6a re-pin: each canvas step click applies its stage's
+  // preset to the Layout subwindow.
+  EXPECT_EQ(window.Physical()->Preset(), "floorplan");
+  EXPECT_EQ(window.Physical()->Layout()->ViewSource(),
+            LayoutView::Source::kRouted);
   schematic->trigger();
   EXPECT_FALSE(fixture.view.ShowingFloorplan());
   floorplan_step->click();
   EXPECT_TRUE(fixture.view.ShowingFloorplan());
+  EXPECT_EQ(window.Physical()->Preset(), "floorplan");
 
   ASSERT_TRUE(fixture.view.Dispatch("place", {}).ok);
   window.Refresh();
@@ -7708,6 +7984,7 @@ TEST(MainWindowAutoNav, StepperCanvasStepClicksLand) {
   ASSERT_NE(place_step, nullptr);
   place_step->click();
   EXPECT_TRUE(fixture.view.ShowingPlacement());
+  EXPECT_EQ(window.Physical()->Preset(), "placed");
 
   ASSERT_TRUE(fixture.view.Dispatch("route", {}).ok);
   window.Refresh();
@@ -7718,6 +7995,7 @@ TEST(MainWindowAutoNav, StepperCanvasStepClicksLand) {
   ASSERT_NE(route_step, nullptr);
   route_step->click();
   EXPECT_TRUE(fixture.view.ShowingRoute());
+  EXPECT_EQ(window.Physical()->Preset(), "routed");
 
   ASSERT_TRUE(fixture.view.Dispatch("finish", {}).ok);
   window.Refresh();
@@ -7728,12 +8006,16 @@ TEST(MainWindowAutoNav, StepperCanvasStepClicksLand) {
   ASSERT_NE(finish_step, nullptr);
   finish_step->click();
   EXPECT_TRUE(fixture.view.ShowingGds());
+  EXPECT_EQ(window.Physical()->Preset(), "gds");
+  EXPECT_EQ(window.Physical()->Layout()->ViewSource(),
+            LayoutView::Source::kGds);
   schematic->trigger();
   EXPECT_FALSE(fixture.view.ShowingGds());
   QPushButton* gds_step = AutoNavStepButton(window, "GDS export");
   ASSERT_NE(gds_step, nullptr);
   gds_step->click();
   EXPECT_TRUE(fixture.view.ShowingGds());
+  EXPECT_EQ(window.Physical()->Preset(), "gds");
 }
 // U1 acceptance: the frame itself. The seven subwindow tabs
 // stand in working order, the dock carries Console, Log, and
@@ -7922,6 +8204,132 @@ TEST(SchematicView, SwitchingBackToNonLeafRestoresBlockDiagram) {
                    .empty());
 }
 
+// U6a: the unified canvas renders the route model's segment
+// count when every row is visible: one polygon per wire
+// segment.
+TEST(LayoutView, RoutedSourceShowsRouteSegments) {
+  OutlineTestApp();
+  CommandRegistry registry;
+  CommandContext context;
+  SessionView view(registry, context);
+  RegisterRouteSummaryCommand(registry, kRouteSummaryPayload, true);
+  view.RefreshRoute();
+  ASSERT_TRUE(view.Route().Loaded());
+  LayoutLayerModel layers = LayoutLayersFor(view);
+  LayoutView canvas(view, layers);
+  canvas.Refresh();
+  EXPECT_EQ(canvas.ViewSource(), LayoutView::Source::kRouted);
+  EXPECT_EQ(OutlineSceneItems<QGraphicsPolygonItem>(canvas.Scene())
+                .size(),
+            view.Route().Segments().size());
+  EXPECT_EQ(OutlineSceneItems<QGraphicsPolygonItem>(canvas.Scene())
+                .size(),
+            2u);
+}
+
+// U6a: the source switch to GDS renders the GDS model's
+// boundary count: one polygon per flattened boundary and
+// one per flattened path.
+TEST(LayoutView, GdsSourceShowsGdsBoundaries) {
+  OutlineTestApp();
+  CommandRegistry registry;
+  CommandContext context;
+  SessionView view(registry, context);
+  RegisterGdsSummaryCommand(registry, kGdsSummaryPayload, true, nullptr);
+  context.gds.written = true;
+  context.gds.path = "clk_top.gds";
+  context.gds.size_bytes = 4321;
+  view.RefreshGds();
+  ASSERT_TRUE(view.Gds().Loaded());
+  LayoutLayerModel layers = LayoutLayersFor(view);
+  LayoutView canvas(view, layers);
+  canvas.SetSource(LayoutView::Source::kGds);
+  canvas.Refresh();
+  EXPECT_EQ(canvas.ViewSource(), LayoutView::Source::kGds);
+  EXPECT_EQ(OutlineSceneItems<QGraphicsPolygonItem>(canvas.Scene())
+                .size(),
+            view.Gds().Boundaries().size() + view.Gds().Paths().size());
+  EXPECT_EQ(OutlineSceneItems<QGraphicsPolygonItem>(canvas.Scene())
+                .size(),
+            6u);
+}
+
+// U6a: hiding a palette row hides its geometry on the
+// canvas: one segment per layer, one via square per via.
+TEST(LayoutView, PaletteRowHidesItsGeometry) {
+  OutlineTestApp();
+  CommandRegistry registry;
+  CommandContext context;
+  SessionView view(registry, context);
+  RegisterRouteSummaryCommand(registry, kRouteSummaryPayload, true);
+  view.RefreshRoute();
+  ASSERT_TRUE(view.Route().Loaded());
+  LayoutLayerModel layers = LayoutLayersFor(view);
+  LayoutView canvas(view, layers);
+  canvas.Refresh();
+  ASSERT_EQ(OutlineSceneItems<QGraphicsPolygonItem>(canvas.Scene())
+                .size(),
+            2u);
+  // Die, core, one via square.
+  ASSERT_EQ(OutlineSceneItems<QGraphicsRectItem>(canvas.Scene())
+                .size(),
+            3u);
+  layers.SetVisible("BEOL", "em1", false);
+  canvas.Refresh();
+  EXPECT_EQ(OutlineSceneItems<QGraphicsPolygonItem>(canvas.Scene())
+                .size(),
+            1u);
+  layers.SetVisible("BEOL", "via1", false);
+  canvas.Refresh();
+  EXPECT_EQ(OutlineSceneItems<QGraphicsRectItem>(canvas.Scene())
+                .size(),
+            2u);
+  layers.AllVisible();
+  canvas.Refresh();
+  EXPECT_EQ(OutlineSceneItems<QGraphicsPolygonItem>(canvas.Scene())
+                .size(),
+            2u);
+  EXPECT_EQ(OutlineSceneItems<QGraphicsRectItem>(canvas.Scene())
+                .size(),
+            3u);
+}
+
+// U6a: the palette widget shows the demo session's rows,
+// filters by name, applies presets through the combo, clears
+// the preset on a manual eye toggle, and solos one row.
+TEST(LayerPaletteView, RowsFilterPresetsAndSolo) {
+  OutlineTestApp();
+  LayoutDemoModels models;
+  LayoutLayerModel layers = models.Layers();
+  LayerPaletteView palette(layers);
+  palette.show();
+  QApplication::processEvents();
+  palette.Refresh();
+  QApplication::processEvents();
+  EXPECT_EQ(palette.RowCount(), 28);
+  EXPECT_EQ(palette.CurrentPreset(), "");
+  EXPECT_EQ(palette.EntryLayerText(), "Entry layer: (none)");
+  palette.SetFilter("em1");
+  EXPECT_EQ(palette.RowCount(), 2);
+  palette.SetFilter("");
+  EXPECT_EQ(palette.RowCount(), 28);
+  palette.ApplyPreset("floorplan");
+  EXPECT_EQ(palette.CurrentPreset(), "floorplan");
+  EXPECT_FALSE(palette.RowVisible("BEOL", "em1"));
+  EXPECT_TRUE(palette.RowVisible("Floorplan+Annotation", "die"));
+  EXPECT_FALSE(palette.RowVisible("Floorplan+Annotation", "instances"));
+  palette.SetRowVisible("BEOL", "em1", true);
+  EXPECT_EQ(palette.CurrentPreset(), "");
+  EXPECT_TRUE(palette.RowVisible("BEOL", "em1"));
+  palette.SoloRow("BEOL", "em2");
+  EXPECT_TRUE(palette.RowVisible("BEOL", "em2"));
+  EXPECT_FALSE(palette.RowVisible("BEOL", "em1"));
+  EXPECT_FALSE(palette.RowVisible("Floorplan+Annotation", "die"));
+  ASSERT_TRUE(layers.SetEntryLayer("em2"));
+  palette.Refresh();
+  EXPECT_EQ(palette.EntryLayerText(), "Entry layer: em2");
+}
+
 TEST(PhysicalView, ShowsFloorplanWhenFloorplanStageChosen) {
   CenterViewFixture fixture;
   RegisterFloorplanCommand(fixture.registry, kFloorplanPayload, true);
@@ -7929,17 +8337,21 @@ TEST(PhysicalView, ShowsFloorplanWhenFloorplanStageChosen) {
   ASSERT_TRUE(fixture.view.Floorplan().Loaded());
   PhysicalView center(fixture.view);
   center.Refresh();
-  EXPECT_FALSE(center.ShowingFloorplan());
+  EXPECT_FALSE(center.ShowingPhysical());
   // A successful floorplan dispatch chooses the floorplan
-  // stage: the center shows the canvas, not the schematic.
+  // stage: the center shows the canvas, and the floorplan
+  // preset applies.
   fixture.view.ShowFloorplan(true);
   center.Refresh();
-  EXPECT_TRUE(center.ShowingFloorplan());
-  // The floorplan page renders the die outline: a white 2px
-  // rect over the die rectangle.
+  center.ApplyStagePreset();
+  EXPECT_TRUE(center.ShowingPhysical());
+  EXPECT_EQ(center.Preset(), "floorplan");
+  EXPECT_EQ(center.Layout()->ViewSource(), LayoutView::Source::kRouted);
+  // The canvas renders the die outline: a white 2px rect
+  // over the die rectangle.
   bool die_found = false;
   for (const QGraphicsRectItem* rect :
-       OutlineSceneItems<QGraphicsRectItem>(center.Floorplan()->Scene())) {
+       OutlineSceneItems<QGraphicsRectItem>(center.Layout()->Scene())) {
     if (rect->pen().color() == Qt::white &&
         rect->pen().widthF() == 2 &&
         OutlineRectNear(rect->rect(), QRectF(0, -5000, 5000, 5000))) {
@@ -7951,7 +8363,7 @@ TEST(PhysicalView, ShowsFloorplanWhenFloorplanStageChosen) {
   // the hierarchy views again.
   fixture.view.ShowFloorplan(false);
   center.Refresh();
-  EXPECT_FALSE(center.ShowingFloorplan());
+  EXPECT_FALSE(center.ShowingPhysical());
 }
 
 // F6: the center shows the routing canvas when the route
@@ -7964,17 +8376,20 @@ TEST(PhysicalView, ShowsRouteWhenRouteStageChosen) {
   ASSERT_TRUE(fixture.view.Route().Loaded());
   PhysicalView center(fixture.view);
   center.Refresh();
-  EXPECT_FALSE(center.ShowingRoute());
+  EXPECT_FALSE(center.ShowingPhysical());
   // A successful route dispatch chooses the route stage: the
-  // center shows the canvas, not the schematic.
+  // center shows the canvas, and the routed preset applies.
   fixture.view.ShowRoute(true);
   center.Refresh();
-  EXPECT_TRUE(center.ShowingRoute());
-  // The route page renders the die outline: a white 2px rect
+  center.ApplyStagePreset();
+  EXPECT_TRUE(center.ShowingPhysical());
+  EXPECT_EQ(center.Preset(), "routed");
+  EXPECT_EQ(center.Layout()->ViewSource(), LayoutView::Source::kRouted);
+  // The canvas renders the die outline: a white 2px rect
   // over the die rectangle.
   bool die_found = false;
   for (const QGraphicsRectItem* rect :
-       OutlineSceneItems<QGraphicsRectItem>(center.Route()->Scene())) {
+       OutlineSceneItems<QGraphicsRectItem>(center.Layout()->Scene())) {
     if (rect->pen().color() == Qt::white &&
         rect->pen().widthF() == 2 &&
         OutlineRectNear(rect->rect(), QRectF(0, -5000, 5000, 5000))) {
@@ -7983,23 +8398,26 @@ TEST(PhysicalView, ShowsRouteWhenRouteStageChosen) {
   }
   EXPECT_TRUE(die_found);
   // One polygon per wire segment (2 in the fixture payload),
-  // and one via square (a colored rect, neither the white die
-  // outline nor the white core outline).
+  // and one via square (a 25 by 25 rect: one two-hundredth
+  // of the 5000 die height).
   EXPECT_EQ(OutlineSceneItems<QGraphicsPolygonItem>(
-                center.Route()->Scene())
+                center.Layout()->Scene())
                 .size(),
             2u);
   std::size_t vias = 0;
   for (const QGraphicsRectItem* rect :
-       OutlineSceneItems<QGraphicsRectItem>(center.Route()->Scene())) {
-    if (rect->pen().color() != Qt::white) ++vias;
+       OutlineSceneItems<QGraphicsRectItem>(center.Layout()->Scene())) {
+    if (std::abs(rect->rect().width() - 25) < 0.01 &&
+        std::abs(rect->rect().height() - 25) < 0.01) {
+      ++vias;
+    }
   }
   EXPECT_EQ(vias, 1u);
   // Hierarchy navigation clears the stage: the center shows
   // the hierarchy views again.
   fixture.view.ShowRoute(false);
   center.Refresh();
-  EXPECT_FALSE(center.ShowingRoute());
+  EXPECT_FALSE(center.ShowingPhysical());
 }
 
 // F8: the center shows the GDS canvas when the GDS stage
@@ -8025,30 +8443,37 @@ TEST(PhysicalView, ShowsGdsWhenGdsStageChosen) {
   ASSERT_TRUE(fixture.view.Gds().Loaded());
   PhysicalView center(fixture.view);
   center.Refresh();
-  EXPECT_FALSE(center.ShowingGds());
-  EXPECT_FALSE(center.ShowingRoute());
-  // Both stages chosen: the GDS canvas wins over route.
+  EXPECT_FALSE(center.ShowingPhysical());
+  // Both stages chosen: the GDS canvas wins over route, and
+  // the gds preset applies with the GDS source.
   fixture.view.ShowRoute(true);
   fixture.view.ShowGds(true);
   center.Refresh();
-  EXPECT_TRUE(center.ShowingGds());
-  EXPECT_FALSE(center.ShowingRoute());
+  center.ApplyStagePreset();
+  EXPECT_TRUE(center.ShowingPhysical());
+  EXPECT_EQ(center.Preset(), "gds");
+  EXPECT_EQ(center.Layout()->ViewSource(), LayoutView::Source::kGds);
   // Five flattened boundaries and one flattened path, each
   // drawn as one polygon item.
   EXPECT_EQ(OutlineSceneItems<QGraphicsPolygonItem>(
-                center.Gds()->Scene())
+                center.Layout()->Scene())
                 .size(),
             6u);
-  // Hierarchy navigation clears the stage.
+  // Hierarchy navigation clears the GDS stage: the route
+  // stage still shows, and its preset applies on the next
+  // navigation.
   fixture.view.ShowGds(false);
   center.Refresh();
-  EXPECT_FALSE(center.ShowingGds());
+  center.ApplyStagePreset();
+  EXPECT_TRUE(center.ShowingPhysical());
+  EXPECT_EQ(center.Preset(), "routed");
+  EXPECT_EQ(center.Layout()->ViewSource(), LayoutView::Source::kRouted);
 }
 
-// F8: the layer selector filters the canvas to one layer's
-// geometry, and the counts column names the finish run,
-// the export, and the layer census.
-TEST(PhysicalView, GdsLayerSelectorFiltersGeometry) {
+// F8: hiding a palette row hides its geometry on the
+// canvas: the em1 row carries four of the six polygons, the
+// via1 row one, the em2 row one.
+TEST(PhysicalView, PaletteRowHidesGdsGeometry) {
   CenterViewFixture fixture;
   RegisterFinishSummaryCommand(fixture.registry,
                                kFinishSummaryPayload, true);
@@ -8063,71 +8488,69 @@ TEST(PhysicalView, GdsLayerSelectorFiltersGeometry) {
   PhysicalView center(fixture.view);
   fixture.view.ShowGds(true);
   center.Refresh();
-  GdsDiagram* diagram = center.Gds();
-  ASSERT_NE(diagram, nullptr);
-  EXPECT_EQ(diagram->SelectedLayer(), "");
-  EXPECT_EQ(OutlineSceneItems<QGraphicsPolygonItem>(diagram->Scene())
+  center.ApplyStagePreset();
+  ASSERT_EQ(center.Preset(), "gds");
+  LayerPaletteView* palette = center.Palette();
+  LayoutView* canvas = center.Layout();
+  ASSERT_NE(palette, nullptr);
+  ASSERT_NE(canvas, nullptr);
+  EXPECT_EQ(OutlineSceneItems<QGraphicsPolygonItem>(canvas->Scene())
                 .size(),
             6u);
-  diagram->SelectLayer("em1");
-  EXPECT_EQ(diagram->SelectedLayer(), "em1");
-  EXPECT_EQ(OutlineSceneItems<QGraphicsPolygonItem>(diagram->Scene())
+  palette->SetRowVisible("BEOL", "em1", false);
+  EXPECT_EQ(OutlineSceneItems<QGraphicsPolygonItem>(canvas->Scene())
                 .size(),
-            4u);
-  diagram->SelectLayer("via1");
-  EXPECT_EQ(OutlineSceneItems<QGraphicsPolygonItem>(diagram->Scene())
-                .size(),
-            1u);
-  diagram->SelectLayer("em2");
-  EXPECT_EQ(OutlineSceneItems<QGraphicsPolygonItem>(diagram->Scene())
+            2u);
+  palette->SetRowVisible("BEOL", "via1", false);
+  EXPECT_EQ(OutlineSceneItems<QGraphicsPolygonItem>(canvas->Scene())
                 .size(),
             1u);
-  diagram->SelectLayer("");
-  EXPECT_EQ(OutlineSceneItems<QGraphicsPolygonItem>(diagram->Scene())
+  palette->SetRowVisible("BEOL", "em1", true);
+  palette->SetRowVisible("BEOL", "via1", true);
+  EXPECT_EQ(OutlineSceneItems<QGraphicsPolygonItem>(canvas->Scene())
                 .size(),
             6u);
-  EXPECT_NE(diagram->CountsText().find("Finish: fillers=12"),
-            std::string::npos);
-  EXPECT_NE(diagram->CountsText().find("GDS: clk_top.gds"),
-            std::string::npos);
-  EXPECT_NE(diagram->CountsText().find("Top SREFs: 3"),
-            std::string::npos);
-  EXPECT_NE(diagram->CountsText().find("em1: boundaries 2 paths 0"),
-            std::string::npos);
 }
 
-// F6: the layer selector filters the canvas to one layer's
-// segments, and the counts panel names the run.
-TEST(PhysicalView, RouteLayerSelectorFiltersSegments) {
+// F6: hiding a palette row hides its segments and its via
+// squares on the canvas.
+TEST(PhysicalView, PaletteRowHidesRouteSegments) {
   CenterViewFixture fixture;
   RegisterRouteSummaryCommand(fixture.registry, kRouteSummaryPayload, true);
   fixture.view.RefreshRoute();
   PhysicalView center(fixture.view);
   fixture.view.ShowRoute(true);
   center.Refresh();
-  RouteDiagram* diagram = center.Route();
-  ASSERT_NE(diagram, nullptr);
-  EXPECT_EQ(diagram->SelectedLayer(), "");
-  EXPECT_EQ(OutlineSceneItems<QGraphicsPolygonItem>(diagram->Scene())
+  center.ApplyStagePreset();
+  ASSERT_EQ(center.Preset(), "routed");
+  LayerPaletteView* palette = center.Palette();
+  LayoutView* canvas = center.Layout();
+  ASSERT_NE(palette, nullptr);
+  ASSERT_NE(canvas, nullptr);
+  EXPECT_EQ(OutlineSceneItems<QGraphicsPolygonItem>(canvas->Scene())
                 .size(),
             2u);
-  diagram->SelectLayer("em1");
-  EXPECT_EQ(diagram->SelectedLayer(), "em1");
-  EXPECT_EQ(OutlineSceneItems<QGraphicsPolygonItem>(diagram->Scene())
+  palette->SetRowVisible("BEOL", "em1", false);
+  EXPECT_EQ(OutlineSceneItems<QGraphicsPolygonItem>(canvas->Scene())
                 .size(),
             1u);
-  diagram->SelectLayer("em2");
-  EXPECT_EQ(OutlineSceneItems<QGraphicsPolygonItem>(diagram->Scene())
+  palette->SetRowVisible("BEOL", "em2", false);
+  EXPECT_EQ(OutlineSceneItems<QGraphicsPolygonItem>(canvas->Scene())
                 .size(),
-            1u);
-  diagram->SelectLayer("");
-  EXPECT_EQ(OutlineSceneItems<QGraphicsPolygonItem>(diagram->Scene())
+            0u);
+  palette->SetRowVisible("BEOL", "em1", true);
+  palette->SetRowVisible("BEOL", "em2", true);
+  EXPECT_EQ(OutlineSceneItems<QGraphicsPolygonItem>(canvas->Scene())
                 .size(),
             2u);
-  EXPECT_NE(diagram->CountsText().find("Routed: 3 / 3"),
-            std::string::npos);
-  EXPECT_NE(diagram->CountsText().find("Guides: 12"),
-            std::string::npos);
+  // Die, core, one via square.
+  EXPECT_EQ(OutlineSceneItems<QGraphicsRectItem>(canvas->Scene())
+                .size(),
+            3u);
+  palette->SetRowVisible("BEOL", "via1", false);
+  EXPECT_EQ(OutlineSceneItems<QGraphicsRectItem>(canvas->Scene())
+                .size(),
+            2u);
 }
 
 TEST(SchematicView, HighlightGateForwardsToSchematicOnlyWhenLeaf) {
@@ -8641,7 +9064,21 @@ TEST(CodeEditorView, HierarchyBadgesShowNonRtlCollateral) {
   CodeEditorFixture fixture;
   MainWindow window(fixture.view);
   window.Refresh();
-  QTreeWidget* tree = window.findChild<QTreeWidget*>();
+  // The hierarchy tree, not the first QTreeWidget in the
+  // window: the Layout palette (U6a) is a QTreeWidget too, and
+  // it is empty on a schematic-only session, so a bare
+  // findChild would land on it instead of the hierarchy.
+  // (findChild<HierarchyBrowser*> cannot scope it: the
+  // browser carries no Q_OBJECT, so its meta-object is
+  // QWidget's and the cast matches any QWidget. The palette
+  // tree is named "layer_palette_tree", so the hierarchy tree
+  // is the window's other QTreeWidget.)
+  QTreeWidget* tree = nullptr;
+  for (QTreeWidget* candidate : window.findChildren<QTreeWidget*>()) {
+    if (candidate->objectName() != "layer_palette_tree") {
+      tree = candidate;
+    }
+  }
   ASSERT_NE(tree, nullptr);
   tree->expandAll();
   QApplication::processEvents();
