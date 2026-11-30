@@ -79,6 +79,8 @@ struct TimingBindClock {
 // the exact cost ("none" when unmeasured), the weight (1),
 // the violating-pin count, and whether the class carries a
 // limit at all (a DRC class with no limit reports limit=none).
+// `waived_count` is the number of violators a waiver covers
+// in this class (0 when none).
 struct TimingViolator {
   std::string scene;
   std::string klass;
@@ -86,12 +88,37 @@ struct TimingViolator {
   std::string slack;
   std::string cost;
   std::size_t violations = 0;
+  std::size_t waived_count = 0;
   bool has_limit = true;
+};
+
+// One scene's unmatched waivers: the scene and the waiver
+// names that matched nothing in it ("-" when none).
+struct TimingWaiversUnmatched {
+  std::string scene;
+  std::string names;
 };
 
 // One worst path: the scene, the check (setup or hold), the
 // endpoint and startpoint pins, and the slack, arrival, and
-// required time in nanoseconds.
+// required time in nanoseconds. `waived` is the waiver name
+// covering the endpoint ("-" when none). `points` holds the
+// facade's per-point delays in path order, present only when
+// bottleneck capture was on at the last timing update (see
+// TimingModel::CaptureEnabled); the strip draws one segment
+// per gap between consecutive points.
+struct TimingPathPoint {
+  std::string pin;
+  std::string instance;  // "-" when the pin has no instance
+  std::string cell;      // "-" when the pin has no cell
+  std::string edge;      // "-" when no transition is reported
+  std::string fanout;
+  std::string cap_pf;
+  std::string slew_ns;
+  std::string incr_ns;
+  std::string arrival_ns;
+};
+
 struct TimingPath {
   std::string scene;
   std::string check;
@@ -100,6 +127,8 @@ struct TimingPath {
   std::string slack;
   std::string arrival;
   std::string required;
+  std::string waived = "-";
+  std::vector<TimingPathPoint> points;
 };
 
 // One scene's coverage totals: the defined-check count and
@@ -175,21 +204,30 @@ struct TimingQorDrc {
 class TimingModel {
  public:
   // Parses a timing_summary payload: a "source=<verilog|odb>
-  // scenes=<n> revision=<n>" header line, then "clock",
-  // "genclock", and "bindclock" rows, then per scene a "scene="
-  // summary line, five "scene=... class=" violator rows (one
-  // per class), "path" rows, "coverage" totals and per-type
-  // rows, and "qor" scalar, group, cell, and DRC rows. A
-  // scene-referencing row must name a scene the payload already
-  // summarized, and the header's scene count must match the
-  // summary rows. Returns false (timing unchanged) on any
-  // malformed line, unknown key, unknown value, duplicate
-  // scalar row, missing scene, missing class, or count
-  // mismatch. A successful load replaces the previous timing.
+  // scenes=<n> revision=<n>" header line, an optional
+  // "capture enabled=0|1" line (absent means off, as in
+  // pre-U5 payloads), then "clock", "genclock", and
+  // "bindclock" rows, then per scene a "scene=" summary line,
+  // five "scene=... class=" violator rows (one per class),
+  // "path" rows each optionally followed by its "point" rows,
+  // a "scene=... waivers_unmatched=" line, "coverage" totals
+  // and per-type rows, and "qor" scalar, group, cell, and DRC
+  // rows. A scene-referencing row must name a scene the payload
+  // already summarized, and the header's scene count must match
+  // the summary rows. A point row must follow the path it
+  // belongs to (same scene, check, endpoint) with its index
+  // equal to the path's point count so far. Returns false
+  // (timing unchanged) on any malformed line, unknown key,
+  // unknown value, duplicate scalar row, missing scene, missing
+  // class, or count mismatch. A successful load replaces the
+  // previous timing.
   bool LoadPayload(const std::string& payload);
   void Clear();
 
   bool Loaded() const { return loaded_; }
+  // Whether bottleneck capture was on at the last timing
+  // update: the per-point lines ride only then.
+  bool CaptureEnabled() const { return capture_enabled_; }
   const std::string& Source() const { return source_; }
   const std::vector<TimingScene>& Scenes() const { return scenes_; }
   const std::vector<TimingClock>& Clocks() const { return clocks_; }
@@ -215,9 +253,13 @@ class TimingModel {
   }
   const std::vector<TimingQorCell>& QorCells() const { return qor_cells_; }
   const std::vector<TimingQorDrc>& QorDrcs() const { return qor_drcs_; }
+  const std::vector<TimingWaiversUnmatched>& WaiversUnmatched() const {
+    return waivers_unmatched_;
+  }
 
  private:
   bool loaded_ = false;
+  bool capture_enabled_ = false;
   std::string source_;
   std::vector<TimingScene> scenes_;
   std::vector<TimingClock> clocks_;
@@ -231,6 +273,7 @@ class TimingModel {
   std::vector<TimingQorGroup> qor_groups_;
   std::vector<TimingQorCell> qor_cells_;
   std::vector<TimingQorDrc> qor_drcs_;
+  std::vector<TimingWaiversUnmatched> waivers_unmatched_;
 };
 
 }  // namespace eos::ui

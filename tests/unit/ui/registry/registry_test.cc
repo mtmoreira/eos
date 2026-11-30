@@ -5133,6 +5133,108 @@ TEST(TimingSummary, ReportsOptloopAcceptanceNumbers) {
             std::string::npos);
 }
 
+// U5: builds the closure fixture's imported-ODB session and
+// runs timing on it, so the capture tests below share one
+// setup: the LEF/DEF design, the closure Liberty, and the 1 ns
+// clock SDC, with the weak BUF_X1 in place (setup slack -0.1).
+static bool BuildClosureTimingSession(Shell& shell, TimingTempDir& dir) {
+  db::OdbDatabase database;
+  if (!database.ReadLef(dir.Write("cells.lef", kClosureLef)).ok()) {
+    return false;
+  }
+  if (!database.ReadDef(dir.Write("top.def", kClosureDef)).ok()) {
+    return false;
+  }
+  const std::string db_path = dir.Path("top.odb");
+  if (!database.WriteDb(db_path).ok()) return false;
+  if (!shell.Run("create_scenario", {"func_tt", "func", "tt", "estimate"})
+           .ok) {
+    return false;
+  }
+  if (!shell.Run("read_liberty",
+                 {"tt", dir.Write("cells.lib", kClosureLiberty)})
+           .ok) {
+    return false;
+  }
+  if (!shell.Run("import_odb", {db_path}).ok) return false;
+  if (!shell.Run("read_sdc", {dir.Write("top.sdc", kClosureSdc)}).ok) {
+    return false;
+  }
+  return true;
+}
+
+// U5: with bottleneck capture on over the closure fixture,
+// timing_summary carries the capture line and per-point lines
+// for the worst path: the payload the Timing Paths strip draws
+// from. The closure fixture's worst setup path violates
+// (-0.1 ns at the 1 ns clock), so the capture holds it.
+TEST(TimingSummary, EmitsCapturePointsForWorstPath) {
+  TimingTempDir dir;
+  Shell shell;
+  ASSERT_TRUE(BuildClosureTimingSession(shell, dir));
+  ASSERT_TRUE(shell.Run("set_bottleneck_capture", {"on"}).ok);
+  const CommandResult run = shell.Run("run_timing");
+  ASSERT_TRUE(run.ok) << run.message;
+  const CommandResult summary = shell.Run("timing_summary");
+  ASSERT_TRUE(summary.ok) << summary.message;
+  EXPECT_NE(summary.payload.find("capture enabled=1"),
+            std::string::npos);
+  // The worst setup path is the payload's first setup path
+  // line; its slack is the fixture's measured -0.1 ns.
+  const std::string path_key =
+      "path scene=func_tt check=setup endpoint=";
+  const std::size_t path_at = summary.payload.find(path_key);
+  ASSERT_NE(path_at, std::string::npos);
+  const std::size_t ep_start = path_at + path_key.size();
+  const std::size_t ep_end = summary.payload.find(' ', ep_start);
+  ASSERT_NE(ep_end, std::string::npos);
+  const std::string endpoint =
+      summary.payload.substr(ep_start, ep_end - ep_start);
+  EXPECT_EQ(endpoint, "r2/D");
+  EXPECT_NEAR(SynthPayloadNumber(summary, "worst_slack_ns"), -0.1,
+              1e-6);
+  // Its point lines follow it in order, index 0 first, and
+  // there are at least two points: a strip needs a segment.
+  const std::string point_key = "point scene=func_tt check=setup "
+                                "endpoint=" +
+                                endpoint + " index=0 ";
+  EXPECT_NE(summary.payload.find(point_key), std::string::npos);
+  std::size_t point_count = 0;
+  std::size_t at = 0;
+  const std::string point_prefix = "point scene=func_tt check=setup "
+                                   "endpoint=" +
+                                   endpoint + " ";
+  while ((at = summary.payload.find(point_prefix, at)) !=
+         std::string::npos) {
+    ++point_count;
+    ++at;
+  }
+  EXPECT_GE(point_count, 2u);
+  // The point lines carry the per-stage delays the strip
+  // draws: the pin, instance, cell, edge, and the incr and
+  // arrival pair.
+  EXPECT_NE(summary.payload.find("point scene=func_tt check=setup "
+                                 "endpoint=" +
+                                 endpoint + " index=0 pin="),
+            std::string::npos);
+  EXPECT_NE(summary.payload.find(" incr="), std::string::npos);
+}
+
+// U5: with capture off (the default), the payload says so and
+// carries no point lines: the strip's instruction state.
+TEST(TimingSummary, OmitsPointsWhenCaptureOff) {
+  TimingTempDir dir;
+  Shell shell;
+  ASSERT_TRUE(BuildClosureTimingSession(shell, dir));
+  const CommandResult run = shell.Run("run_timing");
+  ASSERT_TRUE(run.ok) << run.message;
+  const CommandResult summary = shell.Run("timing_summary");
+  ASSERT_TRUE(summary.ok) << summary.message;
+  EXPECT_NE(summary.payload.find("capture enabled=0"),
+            std::string::npos);
+  EXPECT_EQ(summary.payload.find("\npoint "), std::string::npos);
+}
+
 // The clock row rendering, on a session that has both timing
 // results and a session-defined clock. The interactive
 // create_clock is a disjoint system from the SDC file

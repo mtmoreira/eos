@@ -48,6 +48,7 @@ class HierarchyBrowser;
 class PanelsView;
 class PhysicalView;
 class SchematicView;
+class TimingPathsView;
 
 class MainWindow : public QMainWindow {
  public:
@@ -90,6 +91,11 @@ class MainWindow : public QMainWindow {
   // The Code Editor subwindow (U3), for unit tests to drive the
   // toggle and chips end to end through the real view.
   CodeEditorView* CodeEditor() const;
+
+  // The Timing Paths subwindow (U5), for unit tests to drive
+  // the table, strip, gauge, and locate buttons through the
+  // real view.
+  TimingPathsView* TimingPaths() const;
 
   // Records that the terminal stdin reached EOF (U6). A window
   // hidden with no terminal left cannot be reopened, so in that
@@ -158,12 +164,14 @@ class MainWindow : public QMainWindow {
   // Transitional hosts (design section 4): the pre-U1 panels'
   // renderings in their new homes, replaced unit by unit. The
   // Code Editor's Sources host retired in U3, replaced by the
-  // real editor below.
-  QPlainTextEdit* timing_host_ = nullptr;
+  // real editor below; the Timing host retired in U5, replaced
+  // by the Timing Paths view below.
   QPlainTextEdit* results_host_ = nullptr;
   QPlainTextEdit* optlog_host_ = nullptr;
   // The Code Editor subwindow (GUI refactor U3).
   CodeEditorView* code_editor_view_ = nullptr;
+  // The Timing Paths subwindow (GUI refactor U5).
+  TimingPathsView* timing_paths_view_ = nullptr;
   // The Issues subwindow's table and header (moved from
   // PanelsView in U1 with identical rendering).
   QLabel* issues_header_ = nullptr;

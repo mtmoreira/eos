@@ -17538,11 +17538,19 @@ void RegisterCoreCommands(CommandRegistry& registry) {
                 "timing_summary: scene has no timing results: " +
                     *opts.Value("-scene"));
           }
+          // The capture line names whether bottleneck capture
+          // was on at the last timing update (GUI refactor U5):
+          // the per-point lines below ride only when it was,
+          // so the Timing Paths strip can tell "capture off,
+          // re-run with it on" apart from "capture on, no
+          // points recorded". In clocks-only mode no timing
+          // update exists to capture from, so it reads off.
           std::string payload =
               std::string("source=") +
               (ctx.timing.odb.has_value() ? "odb" : "verilog") +
               " scenes=0 revision=" +
-              std::to_string(ctx.project.ledger.current_revision());
+              std::to_string(ctx.project.ledger.current_revision()) +
+              "\ncapture enabled=0";
           payload += TimingSummaryClockRows(ctx.project.constraints);
           return CommandResult::Ok(payload);
         }
@@ -17658,7 +17666,9 @@ void RegisterCoreCommands(CommandRegistry& registry) {
                               std::to_string(reported.size()) +
                               " revision=" +
                               std::to_string(
-                                  ctx.project.ledger.current_revision());
+                                  ctx.project.ledger.current_revision()) +
+                              "\ncapture enabled=" +
+                              (ctx.timing.last_capture_enabled ? "1" : "0");
         // The clock table, from the session constraint set: the
         // same entries report_clock renders, as machine-readable
         // rows. Shared with the clocks-only mode above so the
@@ -17930,6 +17940,39 @@ void RegisterCoreCommands(CommandRegistry& registry) {
                          " arrival=" + FormatNum(path.arrival_ns) +
                          " required=" + FormatNum(path.required_ns) +
                          " waived=" + waived;
+              // The per-point lines (GUI refactor U5): when
+              // bottleneck capture was on at the last timing
+              // update, each path carries its facade points in
+              // path order, so the Timing Paths strip can draw
+              // the per-stage delays. The points are the
+              // payload's own worst paths, which the capture
+              // holds too (same facade query, same design), so
+              // the worst path's points are the capture's
+              // points. Empty instance/cell/edge render as "-",
+              // the payload's absent-value token.
+              if (ctx.timing.last_capture_enabled) {
+                for (std::size_t i = 0; i < path.points.size(); ++i) {
+                  const analysis::PathPoint& point = path.points[i];
+                  payload += "\npoint scene=" + scene +
+                             " check=" + check +
+                             " endpoint=" + path.endpoint +
+                             " index=" + std::to_string(i) +
+                             " pin=" + point.pin +
+                             " instance=" +
+                             (point.instance.empty()
+                                  ? "-"
+                                  : point.instance) +
+                             " cell=" +
+                             (point.cell.empty() ? "-" : point.cell) +
+                             " edge=" +
+                             (point.edge.empty() ? "-" : point.edge) +
+                             " fanout=" + FormatNum(point.fanout) +
+                             " cap=" + FormatNum(point.cap_pf) +
+                             " slew=" + FormatNum(point.slew_ns) +
+                             " incr=" + FormatNum(point.incr_ns) +
+                             " arrival=" + FormatNum(point.arrival_ns);
+                }
+              }
             }
           };
           emit_paths("setup", setup_paths.value());
