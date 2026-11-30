@@ -37,6 +37,7 @@ if(Qt6_FOUND)
   target_sources(eda_ui_gui PRIVATE
     src/main_window.cc
     src/code_editor_view.cc
+    src/timing_paths_view.cc
     src/find_dialog.cc
     src/hierarchy_browser.cc
     src/block_diagram.cc

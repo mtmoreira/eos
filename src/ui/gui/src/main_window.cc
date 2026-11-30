@@ -44,6 +44,7 @@
 #include "panels_view.h"
 #include "physical_view.h"
 #include "schematic_view.h"
+#include "timing_paths_view.h"
 
 namespace eos::ui {
 
@@ -351,12 +352,13 @@ MainWindow::MainWindow(SessionView& view, QWidget* parent)
   subwindows_->addTab(schematic_view_, "Schematic");
   physical_view_ = new PhysicalView(view_, subwindows_);
   subwindows_->addTab(physical_view_, "Layout");
-  // Timing Paths tab: the transitional Timing host (the same
-  // rendered content, including its Extraction and ECO
-  // sections) until U5 restructures it.
-  timing_host_ = new QPlainTextEdit(subwindows_);
-  timing_host_->setReadOnly(true);
-  subwindows_->addTab(timing_host_, "Timing Paths");
+  // Timing Paths tab: the real paths view (GUI refactor U5):
+  // the five closest-to-critical paths, the delay strip and
+  // slack gauge, endpoint locate buttons, and the Extraction
+  // and ECO sections below until U8/U10 move them.
+  timing_paths_view_ = new TimingPathsView(view_, subwindows_);
+  timing_paths_view_->SetActionCallback([this]() { Refresh(); });
+  subwindows_->addTab(timing_paths_view_, "Timing Paths");
   // Issues tab: the header and table that were PanelsView's
   // Issues tab, with identical rendering. Clicking a row
   // locates the issue through PanelsView::LocateIssue: the
@@ -661,6 +663,10 @@ CodeEditorView* MainWindow::CodeEditor() const {
   return code_editor_view_;
 }
 
+TimingPathsView* MainWindow::TimingPaths() const {
+  return timing_paths_view_;
+}
+
 int MainWindow::CurrentRightTab() const {
   return panels_->currentIndex();
 }
@@ -813,6 +819,7 @@ void MainWindow::Refresh() {
   code_editor_view_->Refresh();
   schematic_view_->Refresh();
   physical_view_->Refresh();
+  timing_paths_view_->Refresh();
   // floorplan and place ask for no navigation destination
   // (their center flags predate the tab structure): when a
   // physical canvas newly shows, take the user to the Layout
@@ -892,10 +899,6 @@ void MainWindow::RefreshHosts() {
       QString::fromStdString(RenderResultsText(panels)));
   optlog_host_->setPlainText(
       QString::fromStdString(RenderOptLogText(panels)));
-  timing_host_->setPlainText(QString::fromStdString(
-      RenderTimingText(view_.Timing()) +
-      RenderExtractText(view_.Extract()) +
-      RenderEcoText(view_.Eco())));
   session_host_->setPlainText(
       QString::fromStdString(RenderSessionHost(view_)));
   inspector_->setPlainText(

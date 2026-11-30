@@ -61,6 +61,7 @@
 #include "panel_text.h"
 #include "physical_view.h"
 #include "schematic_view.h"
+#include "timing_paths_view.h"
 #include "floorplan_diagram.h"
 #include "hierarchy_browser.h"
 #include "find_dialog.h"
@@ -3571,6 +3572,7 @@ using eos::ui::SchematicView;
 using eos::ui::FloorplanDiagram;
 using eos::ui::PlacementDiagram;
 using eos::ui::SchematicDiagram;
+using eos::ui::TimingPathsView;
 using eos::ui::HierarchyBrowser;
 
 // Widget rendering tests: both diagrams sit on a dark
@@ -3972,6 +3974,123 @@ const char kTimingPayload[] =
     "worst_slack=none\n"
     "qor scene=func_tt drc=max_fanout violations=0 worst_slack=none\n";
 
+// U5: the same scene with bottleneck capture on: the capture
+// line, waived fields on the violator and path rows, per-point
+// lines for the worst path, and the unmatched-waivers line.
+const char kTimingCapturePayload[] =
+    "source=verilog scenes=1 revision=3\n"
+    "capture enabled=1\n"
+    "clock name=vclk generated=0 period=1.25 rise=0 fall=0.625 "
+    "attrs= skew=none sources={-}\n"
+    "scene=func_tt mode=func corner=tt parasitics=estimate "
+    "worst_slack_ns=-0.1 total_negative_slack_ns=0.1 "
+    "worst_hold_slack_ns=0.45 total_negative_hold_slack_ns=0 "
+    "max_transition_ns=0 max_transition_violations=0 "
+    "max_capacitance_pf=0 max_capacitance_violations=0 max_fanout=0 "
+    "max_fanout_violations=0\n"
+    "scene=func_tt class=max_delay violator=y1 slack=-0.1 cost=0.1 "
+    "weight=1 violations=1 waived=1\n"
+    "scene=func_tt class=min_delay violator=- slack=0.45 cost=0 "
+    "weight=1 violations=0 waived=0\n"
+    "scene=func_tt class=max_transition violator=- limit=none "
+    "weight=1 violations=0 waived=0\n"
+    "scene=func_tt class=max_capacitance violator=- limit=none "
+    "weight=1 violations=0 waived=0\n"
+    "scene=func_tt class=max_fanout violator=- limit=none weight=1 "
+    "violations=0 waived=0\n"
+    "path scene=func_tt check=setup endpoint=y1 startpoint=a "
+    "slack=-0.1 arrival=1.35 required=1.25 waived=-\n"
+    "point scene=func_tt check=setup endpoint=y1 index=0 pin=a "
+    "instance=- cell=- edge=- fanout=1 cap=-1 slew=0.05 incr=0.1 "
+    "arrival=0.1\n"
+    "point scene=func_tt check=setup endpoint=y1 index=1 pin=g1/A "
+    "instance=g1 cell=BUF_X1 edge=rise fanout=1 cap=0.01 slew=0.06 "
+    "incr=0.5 arrival=0.6\n"
+    "point scene=func_tt check=setup endpoint=y1 index=2 pin=g1/Y "
+    "instance=g1 cell=BUF_X1 edge=rise fanout=2 cap=0.02 slew=0.07 "
+    "incr=0.75 arrival=1.35\n"
+    "path scene=func_tt check=setup endpoint=y2 startpoint=a "
+    "slack=0.05 arrival=1.2 required=1.25 waived=w-timing\n"
+    "scene=func_tt waivers_unmatched=-\n"
+    "coverage scene=func_tt checks=4 tested=4 untested=0\n"
+    "coverage scene=func_tt type=setup tested=2 untested=0 "
+    "percent=100.0\n"
+    "coverage scene=func_tt type=hold tested=2 untested=0 "
+    "percent=100.0\n"
+    "qor scene=func_tt setup_groups=1 hold_groups=1 union_tns=0.1 "
+    "union_endpoints=1 every_group_tns=0.1 every_group_endpoints=1 "
+    "hold_union_tns=0 hold_union_endpoints=0 hold_every_group_tns=0 "
+    "hold_every_group_endpoints=0 cells=4 area=8 compile_cpu_s=0.01\n"
+    "qor scene=func_tt group=vclk check=setup wns=-0.1 tns=0.1 "
+    "violating_paths=1\n"
+    "qor scene=func_tt group=vclk check=hold wns=0.45 tns=0 "
+    "violating_paths=0\n"
+    "qor scene=func_tt cell=AND2 count=4 area=8\n"
+    "qor scene=func_tt drc=max_transition violations=0 "
+    "worst_slack=none\n"
+    "qor scene=func_tt drc=max_capacitance violations=0 "
+    "worst_slack=none\n"
+    "qor scene=func_tt drc=max_fanout violations=0 worst_slack=none\n";
+
+// U5: the capture payload with hierarchy endpoints, for the
+// Timing Paths widget tests: the worst path runs from a
+// hierarchy pin to a hierarchy pin.
+const char kTimingWidgetPayload[] =
+    "source=verilog scenes=1 revision=3\n"
+    "capture enabled=1\n"
+    "clock name=vclk generated=0 period=1.25 rise=0 fall=0.625 "
+    "attrs= skew=none sources={-}\n"
+    "scene=func_tt mode=func corner=tt parasitics=estimate "
+    "worst_slack_ns=-0.1 total_negative_slack_ns=0.1 "
+    "worst_hold_slack_ns=0.45 total_negative_hold_slack_ns=0 "
+    "max_transition_ns=0 max_transition_violations=0 "
+    "max_capacitance_pf=0 max_capacitance_violations=0 max_fanout=0 "
+    "max_fanout_violations=0\n"
+    "scene=func_tt class=max_delay violator=y1 slack=-0.1 cost=0.1 "
+    "weight=1 violations=1 waived=1\n"
+    "scene=func_tt class=min_delay violator=- slack=0.45 cost=0 "
+    "weight=1 violations=0 waived=0\n"
+    "scene=func_tt class=max_transition violator=- limit=none "
+    "weight=1 violations=0 waived=0\n"
+    "scene=func_tt class=max_capacitance violator=- limit=none "
+    "weight=1 violations=0 waived=0\n"
+    "scene=func_tt class=max_fanout violator=- limit=none weight=1 "
+    "violations=0 waived=0\n"
+    "path scene=func_tt check=setup endpoint=clk_top/u_div/q "
+    "startpoint=clk_top/u_div/d slack=-0.1 arrival=1.35 "
+    "required=1.25 waived=-\n"
+    "point scene=func_tt check=setup endpoint=clk_top/u_div/q "
+    "index=0 pin=clk_top/u_div/d instance=clk_top/u_div cell=- "
+    "edge=- fanout=1 cap=-1 slew=0.05 incr=0.1 arrival=0.1\n"
+    "point scene=func_tt check=setup endpoint=clk_top/u_div/q "
+    "index=1 pin=g1/A instance=g1 cell=BUF_X1 edge=rise fanout=1 "
+    "cap=0.01 slew=0.06 incr=0.5 arrival=0.6\n"
+    "point scene=func_tt check=setup endpoint=clk_top/u_div/q "
+    "index=2 pin=g1/Y instance=g1 cell=BUF_X1 edge=rise fanout=2 "
+    "cap=0.02 slew=0.07 incr=0.75 arrival=1.35\n"
+    "path scene=func_tt check=setup endpoint=y2 startpoint=a "
+    "slack=0.05 arrival=1.2 required=1.25 waived=w-timing\n"
+    "scene=func_tt waivers_unmatched=-\n"
+    "coverage scene=func_tt checks=4 tested=4 untested=0\n"
+    "coverage scene=func_tt type=setup tested=2 untested=0 "
+    "percent=100.0\n"
+    "coverage scene=func_tt type=hold tested=2 untested=0 "
+    "percent=100.0\n"
+    "qor scene=func_tt setup_groups=1 hold_groups=1 union_tns=0.1 "
+    "union_endpoints=1 every_group_tns=0.1 every_group_endpoints=1 "
+    "hold_union_tns=0 hold_union_endpoints=0 hold_every_group_tns=0 "
+    "hold_every_group_endpoints=0 cells=4 area=8 compile_cpu_s=0.01\n"
+    "qor scene=func_tt group=vclk check=setup wns=-0.1 tns=0.1 "
+    "violating_paths=1\n"
+    "qor scene=func_tt group=vclk check=hold wns=0.45 tns=0 "
+    "violating_paths=0\n"
+    "qor scene=func_tt cell=AND2 count=4 area=8\n"
+    "qor scene=func_tt drc=max_transition violations=0 "
+    "worst_slack=none\n"
+    "qor scene=func_tt drc=max_capacitance violations=0 "
+    "worst_slack=none\n"
+    "qor scene=func_tt drc=max_fanout violations=0 worst_slack=none\n";
+
 TEST(TimingModel, ParsesFullPayload) {
   TimingModel model;
   ASSERT_TRUE(model.LoadPayload(kTimingPayload));
@@ -4147,6 +4266,112 @@ TEST(TimingModel, AcceptsNumericSkew) {
   EXPECT_FALSE(model.LoadPayload(with_skew("abc")));
   // The failed load kept the previous model.
   EXPECT_EQ(model.Clocks()[0].skew, "none");
+}
+
+// U5: the capture payload loads its points, waived fields,
+// and unmatched waivers, and reports capture on.
+TEST(TimingModel, ParsesCapturePayloadWithPoints) {
+  TimingModel model;
+  ASSERT_TRUE(model.LoadPayload(kTimingCapturePayload));
+  EXPECT_TRUE(model.CaptureEnabled());
+  ASSERT_EQ(model.Paths().size(), 2u);
+  EXPECT_EQ(model.Paths()[0].waived, "-");
+  ASSERT_EQ(model.Paths()[0].points.size(), 3u);
+  EXPECT_EQ(model.Paths()[0].points[0].pin, "a");
+  EXPECT_EQ(model.Paths()[0].points[0].instance, "-");
+  EXPECT_EQ(model.Paths()[0].points[0].cell, "-");
+  EXPECT_EQ(model.Paths()[0].points[0].edge, "-");
+  EXPECT_EQ(model.Paths()[0].points[0].incr_ns, "0.1");
+  EXPECT_EQ(model.Paths()[0].points[1].pin, "g1/A");
+  EXPECT_EQ(model.Paths()[0].points[1].instance, "g1");
+  EXPECT_EQ(model.Paths()[0].points[1].cell, "BUF_X1");
+  EXPECT_EQ(model.Paths()[0].points[1].edge, "rise");
+  EXPECT_EQ(model.Paths()[0].points[1].incr_ns, "0.5");
+  EXPECT_EQ(model.Paths()[0].points[2].pin, "g1/Y");
+  EXPECT_EQ(model.Paths()[0].points[2].arrival_ns, "1.35");
+  EXPECT_TRUE(model.Paths()[1].points.empty());
+  EXPECT_EQ(model.Paths()[1].waived, "w-timing");
+  ASSERT_EQ(model.Violators().size(), 5u);
+  EXPECT_EQ(model.Violators()[0].waived_count, 1u);
+  EXPECT_EQ(model.Violators()[1].waived_count, 0u);
+  ASSERT_EQ(model.WaiversUnmatched().size(), 1u);
+  EXPECT_EQ(model.WaiversUnmatched()[0].scene, "func_tt");
+  EXPECT_EQ(model.WaiversUnmatched()[0].names, "-");
+}
+
+// U5: a pre-capture payload (no capture line, no waived
+// fields, no point lines) still loads, with capture off and
+// no points: the producer's new fields are optional.
+TEST(TimingModel, CaptureOffAndNoPointsWithoutCaptureLine) {
+  TimingModel model;
+  ASSERT_TRUE(model.LoadPayload(kTimingPayload));
+  EXPECT_FALSE(model.CaptureEnabled());
+  ASSERT_EQ(model.Paths().size(), 3u);
+  EXPECT_TRUE(model.Paths()[0].points.empty());
+  EXPECT_EQ(model.Paths()[0].waived, "-");
+  EXPECT_TRUE(model.WaiversUnmatched().empty());
+}
+
+// U5: malformed point and capture rows fail closed, keeping
+// the previous model.
+TEST(TimingModel, RejectsMalformedPointRows) {
+  const auto replaced = [](const std::string& from,
+                           const std::string& to) {
+    std::string payload = kTimingCapturePayload;
+    const std::size_t at = payload.find(from);
+    EXPECT_NE(at, std::string::npos) << "needle missing: " << from;
+    if (at != std::string::npos) {
+      payload.replace(at, from.size(), to);
+    }
+    return payload;
+  };
+  // A point naming an endpoint the payload never pathed.
+  const std::string unknown_endpoint =
+      replaced("endpoint=y1 index=0", "endpoint=y9 index=0");
+  // A point with a skipped index.
+  const std::string skipped_index =
+      replaced("index=1 pin=g1/A", "index=5 pin=g1/A");
+  // A point with a non-numeric arrival.
+  const std::string bad_arrival =
+      replaced("arrival=0.6", "arrival=abc");
+  // A second capture line.
+  const std::string duplicate_capture =
+      std::string(kTimingCapturePayload) + "capture enabled=1\n";
+  // A capture line with a value outside 0|1.
+  const std::string bad_capture =
+      replaced("capture enabled=1", "capture enabled=2");
+  // A point before its path: the first point line moved
+  // ahead of the path line it belongs to.
+  std::string point_first = kTimingCapturePayload;
+  const std::string path_line =
+      "path scene=func_tt check=setup endpoint=y1 startpoint=a "
+      "slack=-0.1 arrival=1.35 required=1.25 waived=-\n";
+  const std::string point_line =
+      "point scene=func_tt check=setup endpoint=y1 index=0 pin=a "
+      "instance=- cell=- edge=- fanout=1 cap=-1 slew=0.05 incr=0.1 "
+      "arrival=0.1\n";
+  const std::size_t path_at = point_first.find(path_line);
+  ASSERT_NE(path_at, std::string::npos);
+  point_first.erase(path_at, path_line.size());
+  const std::size_t point_at = point_first.find(point_line);
+  ASSERT_NE(point_at, std::string::npos);
+  point_first.insert(point_at + point_line.size(), path_line);
+  // A path with an empty waived value.
+  const std::string empty_waived =
+      replaced("required=1.25 waived=-", "required=1.25 waived=");
+  // A violator with a non-count waived value.
+  const std::string bad_waived =
+      replaced("violations=1 waived=1", "violations=1 waived=x");
+  TimingModel model;
+  ASSERT_TRUE(model.LoadPayload(kTimingCapturePayload));
+  for (const std::string& payload :
+       {unknown_endpoint, skipped_index, bad_arrival, duplicate_capture,
+        bad_capture, point_first, empty_waived, bad_waived}) {
+    EXPECT_FALSE(model.LoadPayload(payload)) << "payload: " << payload;
+    EXPECT_TRUE(model.CaptureEnabled());
+    ASSERT_EQ(model.Paths().size(), 2u);
+    ASSERT_EQ(model.Paths()[0].points.size(), 3u);
+  }
 }
 
 // The A6 elaborated-stage payload for the clocked design, as
@@ -8444,6 +8669,149 @@ TEST(CodeEditorView, VanishedFileRendersAnHonestError) {
             std::string::npos);
 }
 
+// U5: the Timing Paths view over a stub registry: a two-level
+// hierarchy and a capture timing payload whose worst path
+// endpoints are hierarchy pins.
+struct TimingPathsFixture {
+  CommandRegistry registry;
+  CommandContext context;
+  SessionView view;
+  explicit TimingPathsFixture(
+      const std::string& payload = kTimingWidgetPayload)
+      : view(registry, context) {
+    OutlineTestApp();
+    RegisterHierarchyCommand(
+        registry,
+        "top=clk_top\n"
+        "node path=clk_top module=clk_top ports=clk,rst_n\n"
+        "node path=clk_top/u_div module=clk_div ports=clk,div\n",
+        true);
+    auto status = registry.Register(
+        "timing_summary", "timing_summary",
+        [payload](CommandContext&,
+                  const std::vector<std::string>&) {
+          return CommandResult::Ok(payload);
+        });
+    EXPECT_TRUE(status.ok());
+    // The Extraction and ECO sections stay in this tab: load
+    // their records too, so the sections render.
+    RegisterExtractSummaryCommand(registry, kExtractSummaryPayload,
+                                  true);
+    auto eco_status = registry.Register(
+        "eco_summary", "eco_summary",
+        [](CommandContext&, const std::vector<std::string>&) {
+          return CommandResult::Ok(std::string(kEcoSummaryPayload));
+        });
+    EXPECT_TRUE(eco_status.ok());
+    context.synth.elaborated = true;
+    context.synth.parsed = true;
+    context.synth.top_cell = "clk_top";
+    eos::analysis::SceneResult result;
+    result.scenario.name = "func_tt";
+    result.scenario.mode = "func";
+    result.scenario.corner = "tt";
+    result.scenario.parasitics = eos::db::ParasiticsLevel::kEstimate;
+    result.metrics["worst_slack_ns"] =
+        eos::analysis::TimingMetric{-0.1, "ns"};
+    result.metrics["total_negative_slack_ns"] =
+        eos::analysis::TimingMetric{0.1, "ns"};
+    result.metrics["worst_hold_slack_ns"] =
+        eos::analysis::TimingMetric{0.45, "ns"};
+    result.metrics["total_negative_hold_slack_ns"] =
+        eos::analysis::TimingMetric{0.0, "ns"};
+    context.timing.last_results.push_back(result);
+  }
+};
+
+TimingPathsView* TimingPathsOf(MainWindow& window) {
+  return window.TimingPaths();
+}
+
+TEST(TimingPathsView, TableShowsWorstPathsStripAndGauge) {
+  TimingPathsFixture fixture;
+  MainWindow window(fixture.view);
+  window.Refresh();
+  TimingPathsView* paths = TimingPathsOf(window);
+  ASSERT_NE(paths, nullptr);
+  EXPECT_EQ(paths->PathRowCount(), 2);
+  EXPECT_EQ(paths->SelectedRow(), 0);
+  // The worst path carries three capture points: two strip
+  // segments.
+  EXPECT_EQ(paths->SelectedStripSegments(), 2);
+  EXPECT_NE(paths->GaugeText().find("slack -0.100 ns"),
+            std::string::npos);
+  EXPECT_TRUE(paths->StateText().empty());
+  // The second row has no points: selecting it empties the
+  // strip and moves the gauge.
+  paths->SelectRow(1);
+  EXPECT_EQ(paths->SelectedStripSegments(), 0);
+  EXPECT_NE(paths->GaugeText().find("slack 0.050 ns"),
+            std::string::npos);
+}
+
+TEST(TimingPathsView, CaptureOffShowsInstructionAndKeepsTable) {
+  std::string payload = kTimingWidgetPayload;
+  const std::string enabled = "capture enabled=1";
+  ASSERT_NE(payload.find(enabled), std::string::npos);
+  payload.replace(payload.find(enabled), enabled.size(),
+                  "capture enabled=0");
+  // Drop the point lines: the producer emits none when
+  // capture is off.
+  std::size_t at = 0;
+  while ((at = payload.find("\npoint ", at)) != std::string::npos) {
+    const std::size_t end = payload.find('\n', at + 1);
+    payload.erase(at, end - at);
+  }
+  TimingPathsFixture fixture(payload);
+  MainWindow window(fixture.view);
+  window.Refresh();
+  TimingPathsView* paths = TimingPathsOf(window);
+  ASSERT_NE(paths, nullptr);
+  EXPECT_EQ(paths->PathRowCount(), 2);
+  EXPECT_NE(paths->StateText().find("set_bottleneck_capture"),
+            std::string::npos);
+  EXPECT_EQ(paths->SelectedStripSegments(), 0);
+}
+
+TEST(TimingPathsView, EndpointButtonPublishesPinSelection) {
+  TimingPathsFixture fixture;
+  MainWindow window(fixture.view);
+  window.Refresh();
+  TimingPathsView* paths = TimingPathsOf(window);
+  ASSERT_NE(paths, nullptr);
+  ASSERT_EQ(paths->SelectedRow(), 0);
+  EXPECT_TRUE(paths->LocateEndpointEnabled());
+  EXPECT_TRUE(paths->LocateStartpointEnabled());
+  paths->LocateEndpoint();
+  EXPECT_EQ(fixture.view.Selection().Current().kind,
+            Selection::Kind::kPin);
+  EXPECT_EQ(fixture.view.Selection().Current().path, "clk_top/u_div");
+  EXPECT_EQ(fixture.view.Selection().Current().target, "q");
+  paths->LocateStartpoint();
+  EXPECT_EQ(fixture.view.Selection().Current().kind,
+            Selection::Kind::kPin);
+  EXPECT_EQ(fixture.view.Selection().Current().path, "clk_top/u_div");
+  EXPECT_EQ(fixture.view.Selection().Current().target, "d");
+}
+
+TEST(TimingPathsView, ExtractEcoSectionsStayInTab) {
+  TimingPathsFixture fixture;
+  MainWindow window(fixture.view);
+  window.Refresh();
+  TimingPathsView* paths = TimingPathsOf(window);
+  ASSERT_NE(paths, nullptr);
+  // The transitional sections render below the table, with
+  // the recorded extract counts and the closure verdict.
+  EXPECT_NE(paths->ExtractEcoText().find("Extraction (post-route):"),
+            std::string::npos);
+  EXPECT_NE(paths->ExtractEcoText().find("nets 185"),
+            std::string::npos);
+  EXPECT_NE(paths->ExtractEcoText().find("ECO (timing closure):"),
+            std::string::npos);
+  EXPECT_NE(paths->ExtractEcoText().find("closed, iterations 1 of 5"),
+            std::string::npos);
+}
+
 #endif  // EOS_GUI_HAVE_QT6
 
 TEST(GuiSessionView, RefreshIssuesPopulatesModelWithoutEcho) {
@@ -8665,6 +9033,24 @@ TEST(GuiSessionView, RefreshTimingPopulatesModelWithoutEcho) {
   EXPECT_TRUE(view.Timing().Loaded());
   ASSERT_EQ(view.Timing().Scenes().size(), 1u);
   EXPECT_EQ(view.Timing().Scenes()[0].worst_slack_ns, "0.05");
+  EXPECT_TRUE(view.EchoLog().empty());
+}
+
+// U5: RefreshTiming loads the capture payload's points into
+// the model: the worst path holds its per-point delays.
+TEST(GuiSessionView, RefreshTimingLoadsCapturePoints) {
+  CommandRegistry registry;
+  RegisterTimingCommand(registry, kTimingCapturePayload, true);
+  CommandContext context;
+  context.timing.last_results.push_back(FakeTimingResult(-0.1));
+  SessionView view(registry, context);
+  view.RefreshTiming();
+  ASSERT_TRUE(view.Timing().Loaded());
+  EXPECT_TRUE(view.Timing().CaptureEnabled());
+  ASSERT_EQ(view.Timing().Paths().size(), 2u);
+  ASSERT_EQ(view.Timing().Paths()[0].points.size(), 3u);
+  EXPECT_EQ(view.Timing().Paths()[0].points[2].pin, "g1/Y");
+  EXPECT_EQ(view.Timing().Paths()[0].points[2].incr_ns, "0.75");
   EXPECT_TRUE(view.EchoLog().empty());
 }
 

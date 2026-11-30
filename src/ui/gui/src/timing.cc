@@ -123,6 +123,8 @@ bool TimingModel::LoadPayload(const std::string& payload) {
   TimingModel next;
   next.source_ = source;
   std::set<std::string> known_scenes;
+  std::set<std::string> waivers_unmatched_scenes;
+  bool capture_seen = false;
   std::map<std::string, std::set<std::string>> classes_by_scene;
   std::set<std::string> coverage_totals;
   std::set<std::string> qor_scalars;
@@ -139,13 +141,34 @@ bool TimingModel::LoadPayload(const std::string& payload) {
     if (line.rfind("source=", 0) == 0 || line.rfind("scene=", 0) == 0) {
       std::map<std::string, std::string> fields;
       if (!LineFields(line, &fields)) return false;
+      if (fields.count("waivers_unmatched") != 0) {
+        if (!OnlyKeys(fields, {"scene", "waivers_unmatched"})) {
+          return false;
+        }
+        if (known_scenes.count(fields["scene"]) == 0) return false;
+        if (fields["waivers_unmatched"].empty()) return false;
+        if (!waivers_unmatched_scenes.insert(fields["scene"]).second) {
+          return false;
+        }
+        TimingWaiversUnmatched row;
+        row.scene = fields["scene"];
+        row.names = fields["waivers_unmatched"];
+        next.waivers_unmatched_.push_back(std::move(row));
+        continue;
+      }
       if (fields.count("class") != 0) {
         if (!OnlyKeys(fields,
                       {"scene", "class", "violator", "slack", "cost",
                        "weight", "violations"}) &&
             !OnlyKeys(fields,
+                      {"scene", "class", "violator", "slack", "cost",
+                       "weight", "violations", "waived"}) &&
+            !OnlyKeys(fields,
                       {"scene", "class", "violator", "limit", "weight",
-                       "violations"})) {
+                       "violations"}) &&
+            !OnlyKeys(fields,
+                      {"scene", "class", "violator", "limit", "weight",
+                       "violations", "waived"})) {
           return false;
         }
         if (known_scenes.count(fields["scene"]) == 0) return false;
@@ -166,6 +189,11 @@ bool TimingModel::LoadPayload(const std::string& payload) {
         }
         std::size_t violations = 0;
         if (!ParseCount(fields["violations"], &violations)) return false;
+        std::size_t waived_count = 0;
+        if (fields.count("waived") != 0 &&
+            !ParseCount(fields["waived"], &waived_count)) {
+          return false;
+        }
         if (!classes_by_scene[fields["scene"]]
                  .insert(fields["class"])
                  .second) {
@@ -179,6 +207,7 @@ bool TimingModel::LoadPayload(const std::string& payload) {
         row.slack = row.has_limit ? fields["slack"] : "-";
         row.cost = row.has_limit ? fields["cost"] : "-";
         row.violations = violations;
+        row.waived_count = waived_count;
         next.violators_.push_back(std::move(row));
         continue;
       }
@@ -305,10 +334,21 @@ bool TimingModel::LoadPayload(const std::string& payload) {
       row.name = fields["name"];
       row.target = fields["target"];
       next.bind_clocks_.push_back(std::move(row));
+    } else if (kind == "capture") {
+      if (!OnlyKeys(fields, {"enabled"})) return false;
+      if (fields["enabled"] != "0" && fields["enabled"] != "1") {
+        return false;
+      }
+      if (capture_seen) return false;
+      capture_seen = true;
+      next.capture_enabled_ = fields["enabled"] == "1";
     } else if (kind == "path") {
       if (!OnlyKeys(fields,
                     {"scene", "check", "endpoint", "startpoint", "slack",
-                     "arrival", "required"})) {
+                     "arrival", "required"}) &&
+          !OnlyKeys(fields,
+                    {"scene", "check", "endpoint", "startpoint", "slack",
+                     "arrival", "required", "waived"})) {
         return false;
       }
       if (known_scenes.count(fields["scene"]) == 0) return false;
@@ -316,6 +356,9 @@ bool TimingModel::LoadPayload(const std::string& payload) {
         return false;
       }
       if (fields["endpoint"].empty() || fields["startpoint"].empty()) {
+        return false;
+      }
+      if (fields.count("waived") != 0 && fields["waived"].empty()) {
         return false;
       }
       double number = 0.0;
@@ -332,7 +375,63 @@ bool TimingModel::LoadPayload(const std::string& payload) {
       row.slack = fields["slack"];
       row.arrival = fields["arrival"];
       row.required = fields["required"];
+      row.waived =
+          fields.count("waived") != 0 ? fields["waived"] : "-";
       next.paths_.push_back(std::move(row));
+    } else if (kind == "point") {
+      if (!OnlyKeys(fields,
+                    {"scene", "check", "endpoint", "index", "pin",
+                     "instance", "cell", "edge", "fanout", "cap", "slew",
+                     "incr", "arrival"})) {
+        return false;
+      }
+      if (known_scenes.count(fields["scene"]) == 0) return false;
+      if (fields["check"] != "setup" && fields["check"] != "hold") {
+        return false;
+      }
+      if (fields["endpoint"].empty() || fields["pin"].empty() ||
+          fields["instance"].empty() || fields["cell"].empty() ||
+          fields["edge"].empty()) {
+        return false;
+      }
+      std::size_t index = 0;
+      if (!ParseCount(fields["index"], &index)) return false;
+      double number = 0.0;
+      if (!ParseDouble(fields["fanout"], &number) ||
+          !ParseDouble(fields["cap"], &number) ||
+          !ParseDouble(fields["slew"], &number) ||
+          !ParseDouble(fields["incr"], &number) ||
+          !ParseDouble(fields["arrival"], &number)) {
+        return false;
+      }
+      // The point belongs to the most recent path with the same
+      // scene, check, and endpoint, and its index is that
+      // path's point count so far: points follow their path
+      // in emission order.
+      TimingPath* owner = nullptr;
+      for (auto it = next.paths_.rbegin(); it != next.paths_.rend();
+           ++it) {
+        if (it->scene == fields["scene"] &&
+            it->check == fields["check"] &&
+            it->endpoint == fields["endpoint"]) {
+          owner = &(*it);
+          break;
+        }
+      }
+      if (owner == nullptr || owner->points.size() != index) {
+        return false;
+      }
+      TimingPathPoint point;
+      point.pin = fields["pin"];
+      point.instance = fields["instance"];
+      point.cell = fields["cell"];
+      point.edge = fields["edge"];
+      point.fanout = fields["fanout"];
+      point.cap_pf = fields["cap"];
+      point.slew_ns = fields["slew"];
+      point.incr_ns = fields["incr"];
+      point.arrival_ns = fields["arrival"];
+      owner->points.push_back(std::move(point));
     } else if (kind == "coverage") {
       if (known_scenes.count(fields["scene"]) == 0) return false;
       if (fields.count("type") != 0) {
