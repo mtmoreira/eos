@@ -44,9 +44,12 @@ class SchematicDiagram : public QWidget {
 
   // Highlights one gate by its raw instance name, as the
   // issues panel's locate does: the gate is selected, so its
-  // fanin and fanout cones highlight and the rest dims. An
-  // instance the model does not hold does nothing, and the
-  // selection survives later refreshes of the same module.
+  // fanin and fanout cones highlight and the rest dims. The
+  // gate is also published to the shared SelectionModel as a
+  // kGate selection for the current level, and Refresh
+  // re-derives the highlight from that model, so the
+  // highlight survives later refreshes of the same module. An
+  // instance the model does not hold does nothing.
   void HighlightGate(const std::string& instance);
 
   // Called after a breadcrumb click changes the selection or

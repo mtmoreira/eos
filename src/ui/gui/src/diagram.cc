@@ -103,6 +103,22 @@ bool ParseNames(const std::string& value, std::vector<std::string>& names) {
   return true;
 }
 
+// Parses a width field value: a positive decimal integer.
+// Anything else (empty, signs, letters, zero, huge) is not a
+// width a wire can carry.
+bool ParseWidth(const std::string& value, int& width) {
+  if (value.empty()) return false;
+  int parsed = 0;
+  for (const char c : value) {
+    if (c < '0' || c > '9') return false;
+    parsed = parsed * 10 + (c - '0');
+    if (parsed > 1000000) return false;
+  }
+  if (parsed < 1) return false;
+  width = parsed;
+  return true;
+}
+
 // The direction of a port, as the widget reads it: an "out"
 // port drives its net, an "in" or "inout" port is loaded by it.
 // An inout port is never the driving output anchor, matching
@@ -229,6 +245,11 @@ std::vector<const DiagramNet*> BlockOutputNets(const DiagramModel& model,
 
 }  // namespace
 
+std::string DiagramNetLabel(const DiagramNet& net) {
+  if (net.width <= 1) return net.name;
+  return net.name + " [" + std::to_string(net.width) + "]";
+}
+
 bool DiagramModel::LoadPayload(const std::string& payload) {
   std::istringstream in(payload);
   std::string line;
@@ -282,7 +303,16 @@ bool DiagramModel::LoadPayload(const std::string& payload) {
     }
     if (line.rfind("net ", 0) == 0) {
       if (!ParseFields(line, "net ", fields)) return false;
-      if (fields.size() != 3) return false;
+      if (fields.size() < 3 || fields.size() > 5) return false;
+      // Only the five known keys may appear: the three
+      // required ones plus the optional width and kind.
+      for (const auto& field : fields) {
+        if (field.first != "name" && field.first != "blocks" &&
+            field.first != "terminals" && field.first != "width" &&
+            field.first != "kind") {
+          return false;
+        }
+      }
       DiagramNet net;
       std::string blocks_value;
       std::string terminals_value;
@@ -290,6 +320,22 @@ bool DiagramModel::LoadPayload(const std::string& payload) {
           !FieldIs(fields, "blocks", blocks_value) ||
           !FieldIs(fields, "terminals", terminals_value)) {
         return false;
+      }
+      // The width and kind fields are optional, so payloads
+      // from before they existed still parse; when present
+      // they must be well-formed.
+      std::string width_value;
+      if (FieldIs(fields, "width", width_value) &&
+          !ParseWidth(width_value, net.width)) {
+        return false;
+      }
+      std::string kind_value;
+      if (FieldIs(fields, "kind", kind_value)) {
+        if (kind_value == "clock") {
+          net.clock = true;
+        } else if (kind_value != "signal") {
+          return false;
+        }
       }
       if (net.name.empty()) return false;
       if (!ParseEndpoints(blocks_value, net.endpoints)) return false;

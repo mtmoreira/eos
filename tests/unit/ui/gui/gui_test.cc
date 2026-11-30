@@ -883,6 +883,20 @@ const char kDiagramFlatPayload[] =
     "net name=y1 blocks= terminals=y1\n"
     "net name=y2 blocks= terminals=y2\n";
 
+// The U4 styled payload: a clock net (width 1, kind=clock) and
+// two buses (width 8), one of them with an explicit kind=signal.
+const char kDiagramStyledPayload[] =
+    "module=top\n"
+    "parent port=clk direction=in\n"
+    "parent port=data direction=in\n"
+    "parent port=y direction=out\n"
+    "block instance=u_div module=div ports=clk:in,q:out\n"
+    "block instance=u_reg module=reg ports=clk:in,d:in,q:out\n"
+    "net name=clk blocks=u_div:clk,u_reg:clk terminals=clk width=1 "
+    "kind=clock\n"
+    "net name=data blocks=u_reg:d terminals=data width=8\n"
+    "net name=q blocks=u_div:q,u_reg:q terminals=y width=8 kind=signal\n";
+
 TEST(DiagramModel, ParsesTopPayload) {
   DiagramModel model;
   ASSERT_TRUE(model.LoadPayload(kDiagramTopPayload));
@@ -931,6 +945,60 @@ TEST(DiagramModel, ParsesLeafAndFlatPayloads) {
   EXPECT_TRUE(flat.Blocks().empty());
   ASSERT_EQ(flat.ParentPorts().size(), 6u);
   ASSERT_EQ(flat.Nets().size(), 6u);
+}
+
+TEST(DiagramModel, ParsesWidthAndKindFields) {
+  DiagramModel model;
+  ASSERT_TRUE(model.LoadPayload(kDiagramStyledPayload));
+  ASSERT_EQ(model.Nets().size(), 3u);
+  EXPECT_EQ(model.Nets()[0].name, "clk");
+  EXPECT_EQ(model.Nets()[0].width, 1);
+  EXPECT_TRUE(model.Nets()[0].clock);
+  EXPECT_EQ(DiagramNetLabel(model.Nets()[0]), "clk");
+  EXPECT_EQ(model.Nets()[1].name, "data");
+  EXPECT_EQ(model.Nets()[1].width, 8);
+  EXPECT_FALSE(model.Nets()[1].clock);
+  EXPECT_EQ(DiagramNetLabel(model.Nets()[1]), "data [8]");
+  EXPECT_EQ(model.Nets()[2].name, "q");
+  EXPECT_EQ(model.Nets()[2].width, 8);
+  EXPECT_FALSE(model.Nets()[2].clock);
+  EXPECT_EQ(DiagramNetLabel(model.Nets()[2]), "q [8]");
+  // A payload from before the fields existed still parses:
+  // the width reads unknown (0), no net is a clock, and the
+  // label is the bare name.
+  DiagramModel old;
+  ASSERT_TRUE(old.LoadPayload(kDiagramLeafPayload));
+  EXPECT_EQ(old.Nets()[0].width, 0);
+  EXPECT_FALSE(old.Nets()[0].clock);
+  EXPECT_EQ(DiagramNetLabel(old.Nets()[0]), "a");
+}
+
+TEST(DiagramModel, RejectsMalformedWidthAndKind) {
+  const char* bad[] = {
+      // Width of zero: no wire carries it.
+      "module=top\nparent port=a direction=in\n"
+      "net name=n blocks= terminals=a width=0\n",
+      // Width that is not a number.
+      "module=top\nparent port=a direction=in\n"
+      "net name=n blocks= terminals=a width=wide\n",
+      // Empty width value.
+      "module=top\nparent port=a direction=in\n"
+      "net name=n blocks= terminals=a width=\n",
+      // A kind that is neither clock nor signal.
+      "module=top\nparent port=a direction=in\n"
+      "net name=n blocks= terminals=a width=1 kind=reset\n",
+      // The width key twice.
+      "module=top\nparent port=a direction=in\n"
+      "net name=n blocks= terminals=a width=1 width=2\n",
+      // An unknown key is not an optional field.
+      "module=top\nparent port=a direction=in\n"
+      "net name=n blocks= terminals=a foo=1\n",
+  };
+  for (const char* payload : bad) {
+    DiagramModel model;
+    EXPECT_FALSE(model.LoadPayload(payload)) << payload;
+    EXPECT_TRUE(model.Empty());
+  }
 }
 
 TEST(DiagramModel, RejectsMalformedPayloads) {
@@ -1184,6 +1252,19 @@ void RegisterBlocksCommand(CommandRegistry& registry,
         // center shows the no-diagram placeholder.
         if (args[0] == "adder") {
           return CommandResult::Ok("module=adder\n");
+        }
+        return CommandResult::Fail(eos::ui::Diag::kInvalidConfiguration,
+                                   "unknown module");
+      });
+  EXPECT_TRUE(status.ok());
+}
+
+void RegisterStyledBlocksCommand(CommandRegistry& registry) {
+  auto status = registry.Register(
+      "synth_blocks", "synth_blocks <module>",
+      [](CommandContext&, const std::vector<std::string>& args) {
+        if (args.size() == 1 && args[0] == "top") {
+          return CommandResult::Ok(kDiagramStyledPayload);
         }
         return CommandResult::Fail(eos::ui::Diag::kInvalidConfiguration,
                                    "unknown module");
@@ -3554,6 +3635,22 @@ struct OutlineBlockView {
     OutlineTestApp();
     RegisterHierarchyCommand(registry, kNestedPayload, true);
     RegisterBlocksCommand(registry, nullptr);
+    context.synth.elaborated = true;
+    view.RefreshHierarchy();
+    view.RefreshDiagram();
+  }
+};
+
+// A SessionView whose block diagram holds the U4 styled
+// payload: a clock net and two buses over two blocks.
+struct StyledBlockView {
+  CommandRegistry registry;
+  CommandContext context;
+  SessionView view;
+  StyledBlockView() : view(registry, context) {
+    OutlineTestApp();
+    RegisterHierarchyCommand(registry, kNestedPayload, true);
+    RegisterStyledBlocksCommand(registry);
     context.synth.elaborated = true;
     view.RefreshHierarchy();
     view.RefreshDiagram();
@@ -6058,6 +6155,52 @@ TEST(PlacementOutline, EmptyPlaceholderIsWhite) {
             "(no placement yet: run eos::place first)");
 }
 
+TEST(SchematicOutline, HighlightGatePublishesSelectionForRefresh) {
+  OutlineTestApp();
+  CommandRegistry registry;
+  RegisterHierarchyCommand(registry, kOutlineAluHierarchy, true);
+  RegisterAluSchematic(registry);
+  CommandContext context;
+  context.synth.elaborated = true;
+  SessionView view(registry, context);
+  view.RefreshHierarchy();
+  view.RefreshSchematic();
+  ASSERT_FALSE(view.Schematic().Empty());
+  SchematicDiagram diagram(view);
+  diagram.show();
+  QApplication::processEvents();
+  diagram.Refresh();
+  QApplication::processEvents();
+  EXPECT_TRUE(view.Selection().Empty());
+  diagram.HighlightGate("add");
+  // The highlight is published to the shared selection: a
+  // kGate selection for the current level naming the gate.
+  const Selection& selection = view.Selection().Current();
+  ASSERT_EQ(selection.kind, Selection::Kind::kGate);
+  EXPECT_EQ(selection.path, view.DiagramLevel());
+  EXPECT_EQ(selection.target, "add");
+  // A full refresh re-derives the highlight from the shared
+  // selection: exactly one gate outline (the adder's, a
+  // generic rect 64 high) is blue afterwards.
+  diagram.Refresh();
+  QApplication::processEvents();
+  std::size_t blue = 0;
+  for (const QGraphicsRectItem* rect :
+       OutlineSceneItems<QGraphicsRectItem>(diagram.Scene())) {
+    if (rect->pen().style() == Qt::NoPen) continue;
+    if (std::abs(rect->rect().height() - 64) > 0.01) continue;
+    if (rect->pen().color() == Qt::blue) ++blue;
+  }
+  for (const QGraphicsPathItem* path :
+       OutlineSceneItems<QGraphicsPathItem>(diagram.Scene())) {
+    if (std::abs(path->path().boundingRect().height() - 64) > 0.01) {
+      continue;
+    }
+    if (path->pen().color() == Qt::blue) ++blue;
+  }
+  EXPECT_EQ(blue, 1u);
+}
+
 TEST(SchematicOutline, MuxDrawsTrapezoid) {
   OutlineTestApp();
   CommandRegistry registry;
@@ -6329,6 +6472,91 @@ TEST(BlockOutline, NetLinesAttachAtArrowheadPoints) {
     }
   }
   EXPECT_TRUE(block_stub);
+}
+
+TEST(BlockOutline, ClockNetDrawsGreenAndBusLabelsCarryWidth) {
+  StyledBlockView fixture;
+  ASSERT_FALSE(fixture.view.Diagram().Empty());
+  BlockDiagram diagram(fixture.view);
+  diagram.Refresh();
+  const QGraphicsScene* scene = diagram.Scene();
+  ASSERT_NE(scene, nullptr);
+  // Five spokes in all: the clock net has two, the q bus two,
+  // the data bus one. The clock's spokes draw green at width
+  // 2; the buses draw black.
+  const std::vector<QGraphicsLineItem*> lines =
+      OutlineSceneItems<QGraphicsLineItem>(scene);
+  ASSERT_EQ(lines.size(), 5u);
+  std::size_t green = 0;
+  std::size_t black = 0;
+  for (const QGraphicsLineItem* line : lines) {
+    if (line->pen().color() == Qt::green) {
+      ++green;
+      EXPECT_EQ(line->pen().widthF(), 2);
+    } else if (line->pen().color() == Qt::black) {
+      ++black;
+    }
+  }
+  EXPECT_EQ(green, 2u);
+  EXPECT_EQ(black, 3u);
+  // The clock net's label is green (its terminal label stays
+  // white, so exactly one green "clk" text exists); the bus
+  // labels carry their widths.
+  std::size_t green_clk_labels = 0;
+  bool data_label = false;
+  bool q_label = false;
+  for (const QGraphicsSimpleTextItem* text :
+       OutlineSceneItems<QGraphicsSimpleTextItem>(scene)) {
+    if (text->text().toStdString() == "clk" &&
+        text->brush().color() == Qt::green) {
+      ++green_clk_labels;
+    }
+    if (text->text().toStdString() == "data [8]") data_label = true;
+    if (text->text().toStdString() == "q [8]") q_label = true;
+  }
+  EXPECT_EQ(green_clk_labels, 1u);
+  EXPECT_TRUE(data_label);
+  EXPECT_TRUE(q_label);
+}
+
+TEST(BlockOutline, NetClassFilterHidesOtherClasses) {
+  StyledBlockView fixture;
+  ASSERT_FALSE(fixture.view.Diagram().Empty());
+  BlockDiagram diagram(fixture.view);
+  diagram.Refresh();
+  auto lines = [&]() {
+    return OutlineSceneItems<QGraphicsLineItem>(diagram.Scene());
+  };
+  auto has_text = [&](const std::string& wanted) {
+    for (const QGraphicsSimpleTextItem* text :
+         OutlineSceneItems<QGraphicsSimpleTextItem>(diagram.Scene())) {
+      if (text->text().toStdString() == wanted) return true;
+    }
+    return false;
+  };
+  EXPECT_EQ(diagram.GetNetFilter(), BlockDiagram::NetFilter::kAll);
+  EXPECT_EQ(lines().size(), 5u);
+  // Clocks only: the clock net's two spokes, both green, and
+  // no bus labels.
+  diagram.SetNetFilter(BlockDiagram::NetFilter::kClocks);
+  ASSERT_EQ(lines().size(), 2u);
+  for (const QGraphicsLineItem* line : lines()) {
+    EXPECT_EQ(line->pen().color(), Qt::green);
+  }
+  EXPECT_FALSE(has_text("data [8]"));
+  EXPECT_FALSE(has_text("q [8]"));
+  // Buses only: three spokes (data one, q two), none green,
+  // both width labels present.
+  diagram.SetNetFilter(BlockDiagram::NetFilter::kBuses);
+  ASSERT_EQ(lines().size(), 3u);
+  for (const QGraphicsLineItem* line : lines()) {
+    EXPECT_NE(line->pen().color(), Qt::green);
+  }
+  EXPECT_TRUE(has_text("data [8]"));
+  EXPECT_TRUE(has_text("q [8]"));
+  // Back to all: every net returns.
+  diagram.SetNetFilter(BlockDiagram::NetFilter::kAll);
+  EXPECT_EQ(lines().size(), 5u);
 }
 
 TEST(BlockOutline, EmptyPlaceholderIsWhite) {
