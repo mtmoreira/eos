@@ -9,6 +9,7 @@
 #include <string>
 #include <vector>
 
+#include "eos/ui/collateral.h"
 #include "eos/ui/gui.h"
 #include "eos/ui/hierarchy.h"
 
@@ -34,8 +35,8 @@ HierarchyBrowser::HierarchyBrowser(SessionView& view, QWidget* parent)
     : QWidget(parent), view_(view) {
   auto* layout = new QVBoxLayout(this);
   tree_ = new QTreeWidget(this);
-  tree_->setColumnCount(2);
-  tree_->setHeaderLabels({"Instance", "Module"});
+  tree_->setColumnCount(3);
+  tree_->setHeaderLabels({"Instance", "Module", "Collateral"});
   // The Instance column sizes to its contents: instance names
   // are the point of the tree, and the default section size
   // elides anything past "u_...".
@@ -61,6 +62,17 @@ void HierarchyBrowser::PopulateItem(QTreeWidgetItem* parent,
   item->setText(0, QString::fromStdString(InstanceName(node.path)));
   item->setText(1, QString::fromStdString(node.module));
   item->setData(0, kPathRole, QString::fromStdString(node.path));
+  // Collateral badges (GUI refactor U3): the non-RTL kinds the
+  // block holds, in toggle order, so the top row reads "SDC
+  // Filelist" on a session with an SDC and a filelist, and a
+  // leaf row stays blank. UPF never appears: EOS holds no UPF
+  // collateral.
+  std::string badges;
+  for (CollateralKind kind : view_.Collateral().BadgeKinds(node.module)) {
+    if (!badges.empty()) badges += " ";
+    badges += CollateralKindLabel(kind);
+  }
+  item->setText(2, QString::fromStdString(badges));
   for (const HierarchyNode& child : node.children) {
     PopulateItem(item, child);
   }

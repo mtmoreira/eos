@@ -112,7 +112,8 @@ TEST(Registry, CoreSetIsComplete) {
   // The F7 extract unit adds extract_summary (one command).
   // The F9 ECO unit adds eco_summary (one command).
   // The F13 LVS unit adds lvs_run (one command).
-  EXPECT_EQ(shell.registry.Names().size(), 131u);
+  // The GUI refactor U3 adds synth_files (one command).
+  EXPECT_EQ(shell.registry.Names().size(), 132u);
   EXPECT_NE(shell.registry.Find("finish"), nullptr);
   EXPECT_NE(shell.registry.Find("write_gds"), nullptr);
   EXPECT_NE(shell.registry.Find("extract_parasitics"), nullptr);
@@ -125,6 +126,7 @@ TEST(Registry, CoreSetIsComplete) {
   EXPECT_NE(shell.registry.Find("extract_summary"), nullptr);
   EXPECT_NE(shell.registry.Find("eco_summary"), nullptr);
   EXPECT_NE(shell.registry.Find("lvs_run"), nullptr);
+  EXPECT_NE(shell.registry.Find("synth_files"), nullptr);
   EXPECT_NE(shell.registry.Find("gui_show"), nullptr);
   EXPECT_NE(shell.registry.Find("check_timing"), nullptr);
   EXPECT_NE(shell.registry.Find("set_waiver"), nullptr);
@@ -11225,6 +11227,85 @@ static void BuildClockedDemoSession(Shell& shell) {
   ASSERT_TRUE(shell.Run("read_filelist", {demo_dir + "/design.f", "clk_top"})
                   .ok);
   ASSERT_TRUE(shell.Run("read_sdc", {demo_dir + "/clk_top.sdc"}).ok);
+}
+
+// U3: synth_files fails fast with no filelist, including a
+// read_verilog session, which has one file but no list to group
+// by; and it rejects a stray argument.
+TEST(CoreCommands, SynthFilesFailsFastWithoutFilelist) {
+  Shell shell;
+  const CommandResult fresh = shell.Run("synth_files");
+  EXPECT_FALSE(fresh.ok);
+  EXPECT_EQ(fresh.diag, Diag::kInvalidConfiguration);
+  TimingTempDir dir;
+  Shell parsed;
+  ASSERT_TRUE(parsed
+                  .Run("read_verilog",
+                       {dir.Write("optdemo.v", kSynthOptDemo), "optdemo"})
+                  .ok);
+  const CommandResult single = parsed.Run("synth_files");
+  EXPECT_FALSE(single.ok);
+  EXPECT_EQ(single.diag, Diag::kInvalidConfiguration);
+}
+
+TEST(CoreCommands, SynthFilesRejectsBadArguments) {
+  Shell shell;
+  BuildClockedDemoSession(shell);
+  EXPECT_FALSE(shell.Run("synth_files", {"extra"}).ok);
+}
+
+// U3: the demo payload lists the filelist, its seven RTL files
+// in list order with their declared modules, and the SDC. The
+// command runs after read_filelist alone: no elaborate, no
+// synth chain.
+TEST(CoreCommands, SynthFilesListsDemoFilesWithModules) {
+  Shell shell;
+  BuildClockedDemoSession(shell);
+  const CommandResult files = shell.Run("synth_files");
+  ASSERT_TRUE(files.ok) << files.message;
+  const std::string demo = EOS_CLOCKED_DEMO_DIR;
+  EXPECT_EQ(files.payload,
+            "top=clk_top\n"
+            "file path=" +
+                demo +
+                "/design.f kind=filelist modules=\n"
+                "file path=" +
+                demo +
+                "/rtl/clk_top.v kind=rtl modules=clk_top\n"
+                "file path=" +
+                demo +
+                "/rtl/clk_div.v kind=rtl modules=clk_div\n"
+                "file path=" +
+                demo +
+                "/rtl/clk_ctrl.v kind=rtl modules=clk_ctrl\n"
+                "file path=" +
+                demo +
+                "/rtl/clk_bank.v kind=rtl modules=clk_bank\n"
+                "file path=" +
+                demo +
+                "/rtl/clk_acc.v kind=rtl modules=clk_acc\n"
+                "file path=" +
+                demo +
+                "/rtl/clk_cnt.v kind=rtl modules=clk_cnt\n"
+                "file path=" +
+                demo +
+                "/rtl/clk_cap.v kind=rtl modules=clk_cap\n"
+                "file path=" +
+                demo + "/clk_top.sdc kind=sdc modules=\n");
+}
+
+// U3: without read_sdc the payload carries no SDC line, and
+// the command still answers after read_filelist alone.
+TEST(CoreCommands, SynthFilesWithoutSdcOmitsTheSdcLine) {
+  Shell shell;
+  const std::string demo = EOS_CLOCKED_DEMO_DIR;
+  ASSERT_TRUE(shell.Run("read_filelist", {demo + "/design.f", "clk_top"})
+                  .ok);
+  const CommandResult files = shell.Run("synth_files");
+  ASSERT_TRUE(files.ok) << files.message;
+  EXPECT_EQ(files.payload.find("kind=sdc"), std::string::npos);
+  EXPECT_NE(files.payload.find("kind=filelist"), std::string::npos);
+  EXPECT_NE(files.payload.find("modules=clk_div"), std::string::npos);
 }
 
 // A5: constraints stage, rows only.

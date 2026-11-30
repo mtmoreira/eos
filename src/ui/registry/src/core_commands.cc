@@ -2627,6 +2627,131 @@ std::string SynthStatsText(const synth::YosysNetlistStats& stats) {
          " types=" + types;
 }
 
+// Strips Verilog comments (// to end of line, /* ... */ spans)
+// from source text, so a module scan never reports a module
+// named in a comment. String literals are not stripped: a
+// `module` keyword inside a string is a false positive the scan
+// accepts, documented here rather than hidden.
+std::string StripVerilogComments(const std::string& text) {
+  std::string out;
+  out.reserve(text.size());
+  for (std::size_t i = 0; i < text.size();) {
+    if (text[i] == '/' && i + 1 < text.size() && text[i + 1] == '/') {
+      while (i < text.size() && text[i] != '\n') ++i;
+    } else if (text[i] == '/' && i + 1 < text.size() &&
+               text[i + 1] == '*') {
+      i += 2;
+      while (i + 1 < text.size() &&
+             !(text[i] == '*' && text[i + 1] == '/')) {
+        ++i;
+      }
+      if (i + 1 < text.size()) i += 2;
+    } else {
+      out += text[i++];
+    }
+  }
+  return out;
+}
+
+bool IsVerilogIdentStart(char c) {
+  return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_';
+}
+
+bool IsVerilogIdentChar(char c) {
+  return IsVerilogIdentStart(c) || (c >= '0' && c <= '9') || c == '$';
+}
+
+// Scans Verilog source for module declarations: `module` at a
+// word boundary followed by a plain identifier. Returns the
+// declared names in order, deduplicated. `macromodule` and
+// `endmodule` never match: the keyword's first letter has no
+// word boundary there.
+std::vector<std::string> ScanDeclaredModules(const std::string& text) {
+  std::vector<std::string> modules;
+  const std::string keyword = "module";
+  for (std::size_t i = 0; i + keyword.size() <= text.size(); ++i) {
+    if (text.compare(i, keyword.size(), keyword) != 0) continue;
+    if (i > 0 && IsVerilogIdentChar(text[i - 1])) continue;
+    std::size_t j = i + keyword.size();
+    if (j < text.size() && IsVerilogIdentChar(text[j])) continue;
+    while (j < text.size() &&
+           (text[j] == ' ' || text[j] == '\t' || text[j] == '\n' ||
+            text[j] == '\r')) {
+      ++j;
+    }
+    if (j >= text.size() || !IsVerilogIdentStart(text[j])) continue;
+    const std::size_t start = j;
+    while (j < text.size() && IsVerilogIdentChar(text[j])) ++j;
+    const std::string name = text.substr(start, j - start);
+    if (std::find(modules.begin(), modules.end(), name) ==
+        modules.end()) {
+      modules.push_back(name);
+    }
+  }
+  return modules;
+}
+
+// The collateral kind of a filelist entry, by extension:
+// .v/.sv/.vh are RTL, .sdc is an SDC, .tcl is Tcl, .f is a
+// nested file list. Anything else has no kind the editor
+// knows: the producer omits it (fail soft per file) rather
+// than guessing. The extension match is case-insensitive.
+std::optional<std::string> CollateralKindByExtension(
+    const std::string& path) {
+  std::string extension =
+      std::filesystem::path(path).extension().string();
+  for (char& c : extension) {
+    c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+  }
+  if (extension == ".v" || extension == ".sv" || extension == ".vh") {
+    return std::string("rtl");
+  }
+  if (extension == ".sdc") return std::string("sdc");
+  if (extension == ".tcl") return std::string("tcl");
+  if (extension == ".f") return std::string("filelist");
+  return std::nullopt;
+}
+
+// Renders the synth_files payload in the same key=value line
+// style as HierarchyText, so the GUI model parses it with the
+// same rules: a "top=<module>" line, then one "file" line per
+// collateral file in a fixed field order
+// (path, kind, modules), the modules comma-joined with an empty
+// value when the file declares none. Order is fixed: the
+// filelist itself, its entries in list order, then the SDC when
+// one was read. Paths are the session's recorded spellings.
+// Only RTL entries are scanned for modules; a file that cannot
+// be read at scan time is listed with no modules.
+std::string SynthFilesText(const CommandContext& ctx) {
+  std::string out = "top=" + ctx.synth.top_cell + "\n";
+  out += "file path=" + ctx.synth.filelist_path +
+         " kind=filelist modules=\n";
+  for (const std::string& file : ctx.synth.filelist_files) {
+    const std::optional<std::string> kind =
+        CollateralKindByExtension(file);
+    if (!kind.has_value()) continue;
+    std::string modules;
+    if (*kind == "rtl") {
+      std::ifstream in(file);
+      if (in) {
+        std::stringstream buffer;
+        buffer << in.rdbuf();
+        for (const std::string& module : ScanDeclaredModules(
+                 StripVerilogComments(buffer.str()))) {
+          if (!modules.empty()) modules += ",";
+          modules += module;
+        }
+      }
+    }
+    out += "file path=" + file + " kind=" + *kind +
+           " modules=" + modules + "\n";
+  }
+  if (!ctx.timing.sdc_path.empty()) {
+    out += "file path=" + ctx.timing.sdc_path + " kind=sdc modules=\n";
+  }
+  return out;
+}
+
 // Renders one hierarchy node per line, pre-order, so a consumer
 // rebuilds the tree from paths alone: a node's parent is its path
 // up to the last "/". Port names cannot contain commas or spaces
@@ -12735,6 +12860,31 @@ void RegisterCoreCommands(CommandRegistry& registry) {
           return FromStatus(hierarchy.status());
         }
         return CommandResult::Ok(HierarchyText(hierarchy.value()));
+      });
+
+  // Reports the design's source collateral for the code editor
+  // (GUI refactor U3): one line per file the session's filelist
+  // named, with its kind and the modules it declares, plus the
+  // filelist itself and the SDC when read_sdc ran. Read-only
+  // like synth_hierarchy: it runs no pass and changes no
+  // session state, so it is safe to call on every editor
+  // refresh, and it works after read_filelist alone (no
+  // elaborate, no synth chain). It fails fast when no filelist
+  // was loaded or the argument count is wrong; a single
+  // unreadable file is listed with no modules (fail soft per
+  // file) rather than failing the whole payload.
+  add("synth_files", "synth_files",
+      [](CommandContext& ctx, const std::vector<std::string>& args)
+          -> CommandResult {
+        if (auto bad = ExpectCount(args, 0, "synth_files")) {
+          return *bad;
+        }
+        if (ctx.synth.filelist_path.empty()) {
+          return CommandResult::Fail(
+              Diag::kInvalidConfiguration,
+              "no file list: eos::read_filelist first");
+        }
+        return CommandResult::Ok(SynthFilesText(ctx));
       });
 
   // Reports one module's block diagram for the live elaborated

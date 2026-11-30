@@ -42,6 +42,7 @@ class QTableWidget;
 
 namespace eos::ui {
 
+class CodeEditorView;
 class FindDialog;
 class HierarchyBrowser;
 class PanelsView;
@@ -85,6 +86,10 @@ class MainWindow : public QMainWindow {
   // index, and shows it. Returned so unit tests can drive a
   // search end to end through the real dialog.
   FindDialog* OpenFindDialog();
+
+  // The Code Editor subwindow (U3), for unit tests to drive the
+  // toggle and chips end to end through the real view.
+  CodeEditorView* CodeEditor() const;
 
   // Records that the terminal stdin reached EOF (U6). A window
   // hidden with no terminal left cannot be reopened, so in that
@@ -151,11 +156,14 @@ class MainWindow : public QMainWindow {
   QTabWidget* subwindows_ = nullptr;
   QTabWidget* dock_ = nullptr;
   // Transitional hosts (design section 4): the pre-U1 panels'
-  // renderings in their new homes, replaced unit by unit.
-  QPlainTextEdit* sources_host_ = nullptr;
+  // renderings in their new homes, replaced unit by unit. The
+  // Code Editor's Sources host retired in U3, replaced by the
+  // real editor below.
   QPlainTextEdit* timing_host_ = nullptr;
   QPlainTextEdit* results_host_ = nullptr;
   QPlainTextEdit* optlog_host_ = nullptr;
+  // The Code Editor subwindow (GUI refactor U3).
+  CodeEditorView* code_editor_view_ = nullptr;
   // The Issues subwindow's table and header (moved from
   // PanelsView in U1 with identical rendering).
   QLabel* issues_header_ = nullptr;

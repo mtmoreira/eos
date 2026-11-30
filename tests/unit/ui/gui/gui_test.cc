@@ -4,11 +4,15 @@
 #include <filesystem>
 #include <fstream>
 #include <map>
+#include <memory>
 #include <string>
 #include <vector>
 
+#include <unistd.h>
+
 #include "eos/ui/gui.h"
 #include "eos/ui/clock_network.h"
+#include "eos/ui/collateral.h"
 #include "eos/ui/console_entry.h"
 #include "eos/ui/diagram.h"
 #include "eos/ui/find.h"
@@ -33,6 +37,7 @@
 #include <QApplication>
 #include <QTabWidget>
 #include <QTextCursor>
+#include <QLabel>
 #include <QLineEdit>
 #include <QKeyEvent>
 #include <QCheckBox>
@@ -52,6 +57,7 @@
 #include <QTreeWidget>
 
 #include "block_diagram.h"
+#include "code_editor_view.h"
 #include "panel_text.h"
 #include "physical_view.h"
 #include "schematic_view.h"
@@ -72,6 +78,10 @@ using eos::ui::BreadcrumbPaths;
 using eos::ui::ComputeSchematicLayout;
 using eos::ui::ConeNetPaths;
 using eos::ui::ConeNetSpokes;
+using eos::ui::CodeEditorView;
+using eos::ui::CollateralFile;
+using eos::ui::CollateralKind;
+using eos::ui::CollateralModel;
 using eos::ui::CtsModel;
 using eos::ui::CtsNet;
 using eos::ui::ExtractCompare;
@@ -560,6 +570,105 @@ TEST(HierarchyModel, SelectionFollowsTheTree) {
   EXPECT_FALSE(model.HasSelection());
 }
 
+// U3: the collateral fixture: the filelist, two RTL files with
+// their modules, and the SDC, which declares no modules.
+const char kCollateralPayload[] =
+    "top=clk_top\n"
+    "file path=/tmp/design.f kind=filelist modules=\n"
+    "file path=/tmp/rtl/clk_top.v kind=rtl modules=clk_top\n"
+    "file path=/tmp/rtl/clk_div.v kind=rtl modules=clk_div\n"
+    "file path=/tmp/clk_top.sdc kind=sdc modules=\n";
+
+TEST(CollateralModel, ParsesPayloadAndGroupsByModule) {
+  CollateralModel model;
+  ASSERT_TRUE(model.LoadPayload(kCollateralPayload));
+  EXPECT_FALSE(model.Empty());
+  EXPECT_EQ(model.Top(), "clk_top");
+  ASSERT_EQ(model.Files().size(), 4u);
+  // The top block owns its RTL plus the design-level files
+  // (filelist and SDC, which declare no modules).
+  const std::vector<const CollateralFile*> top_files =
+      model.FilesForModule("clk_top");
+  ASSERT_EQ(top_files.size(), 3u);
+  EXPECT_EQ(top_files[0]->path, "/tmp/design.f");
+  EXPECT_EQ(top_files[1]->path, "/tmp/rtl/clk_top.v");
+  EXPECT_EQ(top_files[2]->path, "/tmp/clk_top.sdc");
+  // A leaf owns only its own RTL.
+  const std::vector<const CollateralFile*> div_files =
+      model.FilesForModule("clk_div");
+  ASSERT_EQ(div_files.size(), 1u);
+  EXPECT_EQ(div_files[0]->path, "/tmp/rtl/clk_div.v");
+  EXPECT_EQ(model.KindCount("clk_top", CollateralKind::kRtl), 1);
+  EXPECT_EQ(model.KindCount("clk_top", CollateralKind::kSdc), 1);
+  EXPECT_EQ(model.KindCount("clk_top", CollateralKind::kFilelist), 1);
+  EXPECT_EQ(model.KindCount("clk_div", CollateralKind::kSdc), 0);
+  EXPECT_EQ(model.KindCount("clk_div", CollateralKind::kUpf), 0);
+}
+
+TEST(CollateralModel, DisabledReasonsDistinguishBlockFromGlobal) {
+  CollateralModel model;
+  ASSERT_TRUE(model.LoadPayload(kCollateralPayload));
+  // SDC exists in the model but not for the leaf: a block-level
+  // reason.
+  EXPECT_EQ(model.DisabledReason("clk_div", CollateralKind::kSdc),
+            "no SDC collateral for this block");
+  // UPF and Tcl appear nowhere: the global reason.
+  EXPECT_EQ(model.DisabledReason("clk_div", CollateralKind::kUpf),
+            "EOS has no UPF collateral");
+  EXPECT_EQ(model.DisabledReason("clk_div", CollateralKind::kTcl),
+            "EOS has no Tcl collateral");
+  // An available kind carries no reason.
+  EXPECT_EQ(model.DisabledReason("clk_top", CollateralKind::kSdc), "");
+  // Badges are the non-RTL kinds, in toggle order.
+  EXPECT_EQ(model.BadgeKinds("clk_top"),
+            std::vector<CollateralKind>(
+                {CollateralKind::kSdc, CollateralKind::kFilelist}));
+  EXPECT_TRUE(model.BadgeKinds("clk_div").empty());
+}
+
+TEST(CollateralModel, RejectsMalformedPayloads) {
+  const char* bad[] = {
+      "",
+      // No top line.
+      "file path=/tmp/a.v kind=rtl modules=a\n",
+      // Unknown kind (UPF has no producer).
+      "top=t\nfile path=/tmp/a.v kind=upf modules=\n",
+      // Duplicate path.
+      "top=t\n"
+      "file path=/tmp/a.v kind=rtl modules=a\n"
+      "file path=/tmp/a.v kind=rtl modules=a\n",
+      // Duplicate module in one file.
+      "top=t\nfile path=/tmp/a.v kind=rtl modules=a,a\n",
+      // Not a plain identifier.
+      "top=t\nfile path=/tmp/a.v kind=rtl modules=a-b\n",
+      // Wrong key order.
+      "top=t\nfile path=/tmp/a.v modules=a kind=rtl\n",
+      // Trailing comma in the module list.
+      "top=t\nfile path=/tmp/a.v kind=rtl modules=a,\n",
+      // Garbage.
+      "garbage\n",
+  };
+  for (const char* payload : bad) {
+    CollateralModel model;
+    EXPECT_FALSE(model.LoadPayload(payload)) << "payload: " << payload;
+    EXPECT_TRUE(model.Empty());
+  }
+  // A malformed reload keeps the previous files.
+  CollateralModel model;
+  ASSERT_TRUE(model.LoadPayload(kCollateralPayload));
+  EXPECT_FALSE(model.LoadPayload("garbage\n"));
+  EXPECT_EQ(model.Top(), "clk_top");
+  ASSERT_EQ(model.Files().size(), 4u);
+  // A good reload replaces them.
+  ASSERT_TRUE(model.LoadPayload(
+      "top=other\n"
+      "file path=/tmp/other.v kind=rtl modules=other\n"));
+  EXPECT_EQ(model.Top(), "other");
+  ASSERT_EQ(model.Files().size(), 1u);
+  model.Clear();
+  EXPECT_TRUE(model.Empty());
+}
+
 void RegisterHierarchyCommand(CommandRegistry& registry,
                               const std::string& payload, bool ok) {
   auto status = registry.Register(
@@ -634,6 +743,70 @@ TEST(GuiSessionView, RefreshHierarchyClearsOnMalformedPayload) {
   SessionView view(registry, context);
   view.RefreshHierarchy();
   EXPECT_TRUE(view.Hierarchy().Empty());
+}
+
+// U3: the stub synth_files command. The payload is held by
+// shared pointer so a test can flip it between a good payload
+// and garbage and watch the model keep its last good record.
+void RegisterSynthFilesCommand(
+    CommandRegistry& registry,
+    const std::shared_ptr<std::string>& payload, bool ok) {
+  auto status = registry.Register(
+      "synth_files", "synth_files",
+      [payload, ok](CommandContext&, const std::vector<std::string>&) {
+        if (!ok) {
+          return CommandResult::Fail(eos::ui::Diag::kInvalidConfiguration,
+                                     "no file list");
+        }
+        return CommandResult::Ok(*payload);
+      });
+  EXPECT_TRUE(status.ok());
+}
+
+TEST(GuiSessionView, RefreshCollateralPopulatesModelWithoutEcho) {
+  CommandRegistry registry;
+  auto payload = std::make_shared<std::string>(kCollateralPayload);
+  RegisterSynthFilesCommand(registry, payload, true);
+  CommandContext context;
+  context.synth.filelist_path = "/tmp/design.f";
+  SessionView view(registry, context);
+  view.RefreshCollateral();
+  EXPECT_FALSE(view.Collateral().Empty());
+  EXPECT_EQ(view.Collateral().Top(), "clk_top");
+  EXPECT_EQ(view.Collateral().KindCount("clk_div", CollateralKind::kRtl),
+            1);
+  EXPECT_TRUE(view.EchoLog().empty());
+}
+
+TEST(GuiSessionView, RefreshCollateralClearsWithoutFilelist) {
+  CommandRegistry registry;
+  auto payload = std::make_shared<std::string>(kCollateralPayload);
+  RegisterSynthFilesCommand(registry, payload, true);
+  CommandContext context;
+  context.synth.filelist_path = "/tmp/design.f";
+  SessionView view(registry, context);
+  view.RefreshCollateral();
+  ASSERT_FALSE(view.Collateral().Empty());
+  // A read_verilog session has no list to group by: the model
+  // clears silently, like the hierarchy when not elaborated.
+  context.synth.filelist_path.clear();
+  view.RefreshCollateral();
+  EXPECT_TRUE(view.Collateral().Empty());
+}
+
+TEST(GuiSessionView, RefreshCollateralKeepsPreviousOnMalformedPayload) {
+  CommandRegistry registry;
+  auto payload = std::make_shared<std::string>(kCollateralPayload);
+  RegisterSynthFilesCommand(registry, payload, true);
+  CommandContext context;
+  context.synth.filelist_path = "/tmp/design.f";
+  SessionView view(registry, context);
+  view.RefreshCollateral();
+  ASSERT_FALSE(view.Collateral().Empty());
+  *payload = "garbage\n";
+  view.RefreshCollateral();
+  EXPECT_EQ(view.Collateral().Top(), "clk_top");
+  ASSERT_EQ(view.Collateral().Files().size(), 4u);
 }
 
 const char kDiagramTopPayload[] =
@@ -7858,6 +8031,189 @@ TEST(MainWindowFind, FindInstanceSelectsItAndFillsInspector) {
   EXPECT_NE(window.InspectorText().find("module: adder"),
             std::string::npos);
   EXPECT_EQ(window.CurrentTab(), 1);
+}
+
+// U3: a scratch directory under the system temp dir, unique
+// per process (the parallel-ctest TimingTempDir collision: a
+// per-process counter in the name is shared by parallel
+// processes, so the pid makes it unique).
+class CodeEditorTempDir {
+ public:
+  CodeEditorTempDir()
+      : path_(std::filesystem::temp_directory_path() /
+              ("eos_gui_code_editor_test_" +
+               std::to_string(static_cast<long long>(::getpid())))) {
+    std::error_code ec;
+    std::filesystem::remove_all(path_, ec);
+    std::filesystem::create_directories(path_);
+  }
+  ~CodeEditorTempDir() {
+    std::error_code ec;
+    std::filesystem::remove_all(path_, ec);
+  }
+  std::string Write(const std::string& name,
+                    const std::string& text) const {
+    const std::filesystem::path file = path_ / name;
+    std::ofstream out(file);
+    out << text;
+    out.close();
+    return file.string();
+  }
+
+ private:
+  std::filesystem::path path_;
+};
+
+// U3: the code editor over a stub registry: a two-level
+// hierarchy (clk_top with u_div/clk_div) and a synth_files
+// payload naming real temp files, so the editor reads real
+// contents from disk.
+struct CodeEditorFixture {
+  CommandRegistry registry;
+  CommandContext context;
+  SessionView view;
+  CodeEditorTempDir dir;
+  std::string top_v;
+  std::string div_v;
+  std::string sdc;
+  std::string list;
+  CodeEditorFixture() : view(registry, context) {
+    OutlineTestApp();
+    top_v = dir.Write(
+        "clk_top.v",
+        "module clk_top (clk, rst_n);\n  input clk;\n  input rst_n;\n"
+        "endmodule\n");
+    div_v = dir.Write(
+        "clk_div.v",
+        "module clk_div (clk, div);\n  input clk;\n  output div;\n"
+        "endmodule\n");
+    sdc = dir.Write("clk_top.sdc",
+                    "create_clock -period 10 [get_ports clk]\n");
+    list = dir.Write("design.f", "clk_top.v\nclk_div.v\n");
+    RegisterHierarchyCommand(
+        registry,
+        "top=clk_top\n"
+        "node path=clk_top module=clk_top ports=clk,rst_n\n"
+        "node path=clk_top/u_div module=clk_div ports=clk,div\n",
+        true);
+    auto payload = std::make_shared<std::string>(
+        "top=clk_top\n"
+        "file path=" +
+        list +
+        " kind=filelist modules=\n"
+        "file path=" +
+        top_v +
+        " kind=rtl modules=clk_top\n"
+        "file path=" +
+        div_v +
+        " kind=rtl modules=clk_div\n"
+        "file path=" +
+        sdc + " kind=sdc modules=\n");
+    RegisterSynthFilesCommand(registry, payload, true);
+    context.synth.elaborated = true;
+    context.synth.parsed = true;
+    context.synth.top_cell = "clk_top";
+    context.synth.filelist_path = list;
+  }
+};
+
+CodeEditorView* CodeEditorOf(MainWindow& window) {
+  return window.CodeEditor();
+}
+
+TEST(CodeEditorView, FollowsHierarchySelection) {
+  CodeEditorFixture fixture;
+  MainWindow window(fixture.view);
+  window.Refresh();
+  CodeEditorView* editor = CodeEditorOf(window);
+  ASSERT_NE(editor, nullptr);
+  // No selection: the top block, RTL default.
+  EXPECT_EQ(editor->CurrentKind(), CollateralKind::kRtl);
+  EXPECT_NE(editor->EditorText().find("module clk_top"),
+            std::string::npos);
+  ASSERT_TRUE(fixture.view.SelectHierarchyPath("clk_top/u_div"));
+  window.Refresh();
+  EXPECT_NE(editor->EditorText().find("module clk_div"),
+            std::string::npos);
+  EXPECT_EQ(editor->EditorText().find("module clk_top"),
+            std::string::npos);
+  // The file chip for the block is present, and the breadcrumb
+  // names the block and the file.
+  bool chip_found = false;
+  for (QPushButton* button : editor->findChildren<QPushButton*>()) {
+    if (button->text().toStdString() == "clk_div.v") chip_found = true;
+  }
+  EXPECT_TRUE(chip_found);
+  QLabel* breadcrumb =
+      editor->findChild<QLabel*>("code_editor_breadcrumb");
+  ASSERT_NE(breadcrumb, nullptr);
+  EXPECT_EQ(breadcrumb->text().toStdString(), "clk_top/u_div : clk_div.v");
+}
+
+TEST(CodeEditorView, SdcToggleShowsSdcOnTopBlock) {
+  CodeEditorFixture fixture;
+  MainWindow window(fixture.view);
+  window.Refresh();
+  CodeEditorView* editor = CodeEditorOf(window);
+  ASSERT_NE(editor, nullptr);
+  EXPECT_TRUE(editor->KindEnabled(CollateralKind::kSdc));
+  editor->SelectKind(CollateralKind::kSdc);
+  window.Refresh();
+  EXPECT_EQ(editor->CurrentKind(), CollateralKind::kSdc);
+  EXPECT_NE(editor->EditorText().find("create_clock"),
+            std::string::npos);
+}
+
+TEST(CodeEditorView, LeafBlockShowsSdcDisabledWithReason) {
+  CodeEditorFixture fixture;
+  MainWindow window(fixture.view);
+  ASSERT_TRUE(fixture.view.SelectHierarchyPath("clk_top/u_div"));
+  window.Refresh();
+  CodeEditorView* editor = CodeEditorOf(window);
+  ASSERT_NE(editor, nullptr);
+  EXPECT_FALSE(editor->KindEnabled(CollateralKind::kSdc));
+  QLabel* note = editor->findChild<QLabel*>("code_editor_note");
+  ASSERT_NE(note, nullptr);
+  EXPECT_NE(note->text().toStdString().find(
+                "no SDC collateral for this block"),
+            std::string::npos);
+  // UPF and Tcl are disabled everywhere, with the global reason.
+  EXPECT_FALSE(editor->KindEnabled(CollateralKind::kUpf));
+  EXPECT_FALSE(editor->KindEnabled(CollateralKind::kTcl));
+  EXPECT_NE(note->text().toStdString().find("EOS has no UPF collateral"),
+            std::string::npos);
+}
+
+TEST(CodeEditorView, HierarchyBadgesShowNonRtlCollateral) {
+  CodeEditorFixture fixture;
+  MainWindow window(fixture.view);
+  window.Refresh();
+  QTreeWidget* tree = window.findChild<QTreeWidget*>();
+  ASSERT_NE(tree, nullptr);
+  tree->expandAll();
+  QApplication::processEvents();
+  QTreeWidgetItem* top = tree->topLevelItem(0);
+  ASSERT_NE(top, nullptr);
+  EXPECT_EQ(top->text(2).toStdString(), "SDC Filelist");
+  ASSERT_EQ(top->childCount(), 1);
+  EXPECT_EQ(top->child(0)->text(2).toStdString(), "");
+}
+
+TEST(CodeEditorView, VanishedFileRendersAnHonestError) {
+  CodeEditorFixture fixture;
+  MainWindow window(fixture.view);
+  ASSERT_TRUE(fixture.view.SelectHierarchyPath("clk_top/u_div"));
+  window.Refresh();
+  CodeEditorView* editor = CodeEditorOf(window);
+  ASSERT_NE(editor, nullptr);
+  ASSERT_NE(editor->EditorText().find("module clk_div"),
+            std::string::npos);
+  std::error_code ec;
+  std::filesystem::remove(fixture.div_v, ec);
+  ASSERT_FALSE(ec);
+  window.Refresh();
+  EXPECT_NE(editor->EditorText().find("cannot read " + fixture.div_v),
+            std::string::npos);
 }
 
 #endif  // EOS_GUI_HAVE_QT6
