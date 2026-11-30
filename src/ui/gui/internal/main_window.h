@@ -97,6 +97,10 @@ class MainWindow : public QMainWindow {
   // real view.
   TimingPathsView* TimingPaths() const;
 
+  // The Layout subwindow (U6a), for unit tests to assert the
+  // palette preset and canvas source after navigation.
+  PhysicalView* Physical() const;
+
   // Records that the terminal stdin reached EOF (U6). A window
   // hidden with no terminal left cannot be reopened, so in that
   // state the application quits instead of lingering headless.
@@ -212,6 +216,13 @@ class MainWindow : public QMainWindow {
   // activates the Layout tab when a canvas newly shows, and
   // only then: a later refresh never yanks the user back.
   bool physical_was_showing_ = false;
+  // The stage preset Refresh last applied to the Layout
+  // subwindow ("floorplan", "placed", "routed", "gds", or
+  // empty when no physical stage was chosen). Refresh
+  // applies the stage preset only when the stage changed:
+  // a preset the user picked by hand in the palette survives
+  // later refreshes of the same stage.
+  std::string layout_stage_preset_;
   bool stdin_closed_ = false;
 };
 

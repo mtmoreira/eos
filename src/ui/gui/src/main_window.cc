@@ -267,6 +267,7 @@ MainWindow::MainWindow(SessionView& view, QWidget* parent)
           view_.ShowRoute(false);
           view_.ShowGds(false);
           view_.ShowFloorplan(true);
+          physical_view_->ApplyStagePreset();
           ShowSubwindow(kLayoutTab);
           break;
         case 5:  // Place
@@ -274,6 +275,7 @@ MainWindow::MainWindow(SessionView& view, QWidget* parent)
           view_.ShowRoute(false);
           view_.ShowGds(false);
           view_.ShowPlacement(true);
+          physical_view_->ApplyStagePreset();
           ShowSubwindow(kLayoutTab);
           break;
         case 6:  // CTS
@@ -284,6 +286,7 @@ MainWindow::MainWindow(SessionView& view, QWidget* parent)
           view_.ShowPlacement(false);
           view_.ShowGds(false);
           view_.ShowRoute(true);
+          physical_view_->ApplyStagePreset();
           ShowSubwindow(kLayoutTab);
           break;
         case 8:  // Extract
@@ -295,6 +298,7 @@ MainWindow::MainWindow(SessionView& view, QWidget* parent)
           view_.ShowPlacement(false);
           view_.ShowRoute(false);
           view_.ShowGds(true);
+          physical_view_->ApplyStagePreset();
           ShowSubwindow(kLayoutTab);
           break;
         case 11:  // ECO
@@ -667,6 +671,8 @@ TimingPathsView* MainWindow::TimingPaths() const {
   return timing_paths_view_;
 }
 
+PhysicalView* MainWindow::Physical() const { return physical_view_; }
+
 int MainWindow::CurrentRightTab() const {
   return panels_->currentIndex();
 }
@@ -820,14 +826,21 @@ void MainWindow::Refresh() {
   schematic_view_->Refresh();
   physical_view_->Refresh();
   timing_paths_view_->Refresh();
+  // A dispatch that changed the physical stage applies the
+  // stage's preset (and the matching canvas source) to the
+  // Layout subwindow: the stage is judged by its name, so a
+  // preset the user picked by hand in the palette survives
+  // later refreshes of the same stage.
+  const std::string stage_preset = physical_view_->StagePresetName();
+  if (!stage_preset.empty() && stage_preset != layout_stage_preset_) {
+    physical_view_->ApplyPreset(stage_preset);
+  }
+  layout_stage_preset_ = stage_preset;
   // floorplan and place ask for no navigation destination
   // (their center flags predate the tab structure): when a
   // physical canvas newly shows, take the user to the Layout
   // tab, once per raising, like a destination would.
-  const bool physical_showing = physical_view_->ShowingFloorplan() ||
-                                physical_view_->ShowingPlacement() ||
-                                physical_view_->ShowingRoute() ||
-                                physical_view_->ShowingGds();
+  const bool physical_showing = physical_view_->ShowingPhysical();
   if (physical_showing && !physical_was_showing_) {
     ShowSubwindow(kLayoutTab);
   }

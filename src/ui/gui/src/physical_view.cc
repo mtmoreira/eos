@@ -1,60 +1,68 @@
-// PhysicalView: the Layout subwindow's canvas stack.
+// PhysicalView: the Layout subwindow's palette and canvas.
 // See physical_view.h for the layout contract.
 
 #include "physical_view.h"
 
-#include <QLabel>
-#include <QVBoxLayout>
+#include <QHBoxLayout>
 
 namespace eos::ui {
 
 PhysicalView::PhysicalView(SessionView& view, QWidget* parent)
     : QWidget(parent), view_(view) {
-  auto* layout = new QVBoxLayout(this);
+  auto* layout = new QHBoxLayout(this);
   layout->setContentsMargins(0, 0, 0, 0);
-  stack_ = new QStackedWidget(this);
-  placeholder_ = new QLabel(
-      "No physical view yet: run floorplan, place, route, or finish "
-      "to see the layout.",
-      stack_);
-  placeholder_->setWordWrap(true);
-  floorplan_ = new FloorplanDiagram(view_, stack_);
-  placement_ = new PlacementDiagram(view_, stack_);
-  route_ = new RouteDiagram(view_, stack_);
-  gds_ = new GdsDiagram(view_, stack_);
-  stack_->addWidget(placeholder_);
-  stack_->addWidget(floorplan_);
-  stack_->addWidget(placement_);
-  stack_->addWidget(route_);
-  stack_->addWidget(gds_);
-  layout->addWidget(stack_);
+  splitter_ = new QSplitter(this);
+  palette_ = new LayerPaletteView(layers_, splitter_);
+  layout_ = new LayoutView(view_, layers_, splitter_);
+  splitter_->addWidget(palette_);
+  splitter_->addWidget(layout_);
+  splitter_->setStretchFactor(0, 0);
+  splitter_->setStretchFactor(1, 1);
+  layout->addWidget(splitter_);
+  palette_->SetChangeCallback([this]() { layout_->Refresh(); });
   Refresh();
 }
 
 void PhysicalView::Refresh() {
-  showing_gds_ = view_.ShowingGds() && view_.Gds().Loaded();
-  showing_route_ = !showing_gds_ && view_.ShowingRoute() &&
-                   view_.Route().Loaded();
-  showing_placement_ = !showing_gds_ && !showing_route_ &&
-                       view_.ShowingPlacement() &&
-                       view_.Placement().Loaded();
-  showing_floorplan_ = !showing_gds_ && !showing_route_ &&
-                       !showing_placement_ && view_.ShowingFloorplan() &&
-                       view_.Floorplan().Loaded();
-  floorplan_->Refresh();
-  placement_->Refresh();
-  route_->Refresh();
-  gds_->Refresh();
-  stack_->setCurrentWidget(
-      showing_gds_
-          ? static_cast<QWidget*>(gds_)
-          : (showing_route_
-                 ? static_cast<QWidget*>(route_)
-                 : (showing_placement_
-                        ? static_cast<QWidget*>(placement_)
-                        : (showing_floorplan_
-                               ? static_cast<QWidget*>(floorplan_)
-                               : static_cast<QWidget*>(placeholder_)))));
+  showing_physical_ =
+      (view_.ShowingGds() && view_.Gds().Loaded()) ||
+      (view_.ShowingRoute() && view_.Route().Loaded()) ||
+      (view_.ShowingPlacement() && view_.Placement().Loaded()) ||
+      (view_.ShowingFloorplan() && view_.Floorplan().Loaded());
+  layers_.Rebuild(view_.Route(), view_.Gds(), view_.Floorplan(),
+                  view_.Placement(), view_.Signoff());
+  palette_->Refresh();
+  layout_->Refresh();
+}
+
+std::string PhysicalView::StagePresetName() const {
+  // The preset follows the chosen stage, not the loaded
+  // model: a finish dispatch activates the gds preset even
+  // before the export lands (the canvas shows the GDS
+  // placeholder until write_gds runs), and the rebuild
+  // applies the preset to the export's rows when they
+  // arrive. ShowingPhysical, by contrast, gates on Loaded:
+  // it means a canvas is actually showing.
+  if (view_.ShowingGds()) return "gds";
+  if (view_.ShowingRoute()) return "routed";
+  if (view_.ShowingPlacement()) return "placed";
+  if (view_.ShowingFloorplan()) return "floorplan";
+  return "";
+}
+
+void PhysicalView::ApplyStagePreset() {
+  const std::string preset = StagePresetName();
+  if (preset.empty()) return;
+  ApplyPreset(preset);
+}
+
+bool PhysicalView::ApplyPreset(const std::string& name) {
+  if (!layers_.ApplyPreset(name)) return false;
+  layout_->SetSource(name == "gds" ? LayoutView::Source::kGds
+                                   : LayoutView::Source::kRouted);
+  palette_->Refresh();
+  layout_->Refresh();
+  return true;
 }
 
 }  // namespace eos::ui
