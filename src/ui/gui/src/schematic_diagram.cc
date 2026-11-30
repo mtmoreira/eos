@@ -278,6 +278,12 @@ void SchematicDiagram::HighlightGate(const std::string& instance) {
   // first, so the rebuild below does not clear the selection
   // as a stale gate from the previous module.
   selected_module_ = view_.Schematic().Module();
+  // Publish the gate to the shared selection (GUI refactor
+  // U4, design section 5): the highlight is a fact about the
+  // session that every view can consume, not widget state,
+  // and Refresh re-derives the widget's highlight from it, so
+  // the highlight survives the refresh the locate triggers.
+  view_.Selection().SelectGate(view_.DiagramLevel(), instance);
   if (instance != selected_) {
     selected_ = instance;
     RebuildScene();
@@ -380,6 +386,21 @@ void SchematicDiagram::RebuildScene() {
   // it, so a stale gate is never highlighted.
   if (schematic.Module() != selected_module_) {
     selected_.clear();
+    selected_module_ = schematic.Module();
+  }
+
+  // The shared selection is the source of a published gate
+  // highlight (GUI refactor U4): a kGate selection naming this
+  // level selects its gate here, so a highlight published by
+  // the issues panel's locate (or any other publisher) is
+  // honored on every refresh, not only at publish time. The
+  // derivation only sets: a gate clicked in this widget holds
+  // no publication, and its local selection is left alone.
+  const Selection& shared = view_.Selection().Current();
+  if (shared.kind == Selection::Kind::kGate &&
+      shared.path == view_.DiagramLevel() &&
+      schematic.FindGate(shared.target) != nullptr) {
+    selected_ = shared.target;
     selected_module_ = schematic.Module();
   }
 

@@ -117,6 +117,30 @@ BlockDiagram::BlockDiagram(SessionView& view, QWidget* parent)
   crumbs_layout_ = new QHBoxLayout(crumbs_);
   crumbs_layout_->addStretch();
   layout->addWidget(crumbs_);
+  // Net-class toggles (GUI refactor U4): view-local, one row
+  // of checkable buttons under the breadcrumb. Exactly one is
+  // checked at a time; SetNetFilter keeps the checks and the
+  // scene in step.
+  auto* filters = new QWidget(this);
+  auto* filters_layout = new QHBoxLayout(filters);
+  filters_layout->addWidget(new QLabel("Nets:", filters));
+  filter_all_ = new QPushButton("All", filters);
+  filter_clocks_ = new QPushButton("Clocks", filters);
+  filter_buses_ = new QPushButton("Buses", filters);
+  for (QPushButton* button :
+       {filter_all_, filter_clocks_, filter_buses_}) {
+    button->setCheckable(true);
+    filters_layout->addWidget(button);
+  }
+  filter_all_->setChecked(true);
+  connect(filter_all_, &QPushButton::clicked,
+          [this]() { SetNetFilter(NetFilter::kAll); });
+  connect(filter_clocks_, &QPushButton::clicked,
+          [this]() { SetNetFilter(NetFilter::kClocks); });
+  connect(filter_buses_, &QPushButton::clicked,
+          [this]() { SetNetFilter(NetFilter::kBuses); });
+  filters_layout->addStretch();
+  layout->addWidget(filters);
   scene_ = new QGraphicsScene(this);
   view_widget_ = new QGraphicsView(scene_, this);
   view_widget_->setRenderHint(QPainter::Antialiasing);
@@ -126,6 +150,14 @@ BlockDiagram::BlockDiagram(SessionView& view, QWidget* parent)
 
 void BlockDiagram::Refresh() {
   RebuildBreadcrumb();
+  RebuildScene();
+}
+
+void BlockDiagram::SetNetFilter(NetFilter filter) {
+  net_filter_ = filter;
+  filter_all_->setChecked(filter == NetFilter::kAll);
+  filter_clocks_->setChecked(filter == NetFilter::kClocks);
+  filter_buses_->setChecked(filter == NetFilter::kBuses);
   RebuildScene();
 }
 
@@ -358,17 +390,40 @@ void BlockDiagram::RebuildScene() {
 
   // Nets: a star from the driving output endpoint when one
   // exists, else from the first anchor; a lone anchor gets a
-  // short stub outward. Labels sit on the first segment. A
-  // spoke in the selected cone draws blue; with a selection
-  // active, the rest draw grey, like cone paths in the
-  // schematic.
-  auto net_pen = [&](const std::string& name, std::size_t spoke) {
-    if (!highlighting) return QPen(Qt::black, 1);
-    return cone_spokes.count({name, spoke}) != 0
+  // short stub outward. Labels sit on the first segment and
+  // carry the bus width for a multi-bit net. A spoke in the
+  // selected cone draws blue; with a selection active, the
+  // rest draw grey, like cone paths in the schematic. With no
+  // selection active, a clock net draws green and wider, so
+  // the clock network reads at a glance. The net-class filter
+  // (GUI refactor U4) hides the nets outside its class: a
+  // hidden net draws no lines and no label.
+  auto net_visible = [&](const DiagramNet& net) {
+    switch (net_filter_) {
+      case NetFilter::kClocks:
+        return net.clock;
+      case NetFilter::kBuses:
+        return net.width > 1;
+      case NetFilter::kAll:
+        return true;
+    }
+    return true;
+  };
+  auto net_pen = [&](const DiagramNet& net, std::size_t spoke) {
+    if (!highlighting) {
+      return net.clock ? QPen(Qt::green, 2) : QPen(Qt::black, 1);
+    }
+    return cone_spokes.count({net.name, spoke}) != 0
                ? QPen(Qt::blue, 2)
                : QPen(Qt::lightGray, 1);
   };
+  auto label_brush = [&](const DiagramNet& net) {
+    return !highlighting && net.clock ? QBrush(Qt::green)
+                                      : QBrush(Qt::white);
+  };
   for (const DiagramNet& net : diagram.Nets()) {
+    if (!net_visible(net)) continue;
+    const std::string label_text = DiagramNetLabel(net);
     std::vector<Anchor> anchors;
     for (const DiagramNetEndpoint& endpoint : net.endpoints) {
       anchors.push_back(block_anchor(endpoint.block, endpoint.port));
@@ -395,14 +450,14 @@ void BlockDiagram::RebuildScene() {
       const QPointF end(outer.x() +
                             (anchor.left_side ? -kStubLength : kStubLength),
                         outer.y());
-      scene_->addLine(QLineF(outer, end), net_pen(net.name, 0));
+      scene_->addLine(QLineF(outer, end), net_pen(net, 0));
       auto* label = scene_->addSimpleText(
-          QString::fromStdString(net.name));
-      label->setBrush(QBrush(Qt::white));
+          QString::fromStdString(label_text));
+      label->setBrush(label_brush(net));
       label->setPos(end.x() + (anchor.left_side ? -4 : 4) -
                         (anchor.left_side
                              ? module_metrics.horizontalAdvance(
-                                   QString::fromStdString(net.name))
+                                   QString::fromStdString(label_text))
                              : 0),
                     end.y() - 18);
       continue;
@@ -414,13 +469,13 @@ void BlockDiagram::RebuildScene() {
     for (std::size_t i = 0; i < anchors.size(); ++i) {
       if (i == center) continue;
       scene_->addLine(QLineF(anchors[center].point, anchors[i].point),
-                      net_pen(net.name, i));
+                      net_pen(net, i));
     }
     std::size_t other = center == 0 ? 1 : 0;
     const QPointF mid((anchors[center].point.x() + anchors[other].point.x()) / 2,
                       (anchors[center].point.y() + anchors[other].point.y()) / 2);
-    auto* label = scene_->addSimpleText(QString::fromStdString(net.name));
-    label->setBrush(QBrush(Qt::white));
+    auto* label = scene_->addSimpleText(QString::fromStdString(label_text));
+    label->setBrush(label_brush(net));
     label->setPos(mid.x() + 4, mid.y() - 18);
   }
 

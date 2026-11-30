@@ -17,6 +17,7 @@
 class QGraphicsScene;
 class QGraphicsView;
 class QHBoxLayout;
+class QPushButton;
 
 namespace eos::ui {
 
@@ -29,6 +30,15 @@ class BlockDiagram : public QWidget {
   // Rebuilds the breadcrumb and the scene from the model.
   // Called after any session change, via MainWindow::Refresh.
   void Refresh();
+
+  // View-local net-class filter (GUI refactor U4): which of
+  // the level's nets the scene draws. All draws every net;
+  // Clocks draws only the nets the payload marks kind=clock;
+  // Buses draws only multi-bit nets. The filter is view state
+  // only: it changes no model and no session state.
+  enum class NetFilter { kAll, kClocks, kBuses };
+  void SetNetFilter(NetFilter filter);
+  NetFilter GetNetFilter() const { return net_filter_; }
 
   // Test seam: the scene this widget renders, for unit tests to
   // inspect the drawn items. Read-only; the widget owns it.
@@ -73,6 +83,10 @@ class BlockDiagram : public QWidget {
   SessionView& view_;
   QWidget* crumbs_ = nullptr;
   QHBoxLayout* crumbs_layout_ = nullptr;
+  QPushButton* filter_all_ = nullptr;
+  QPushButton* filter_clocks_ = nullptr;
+  QPushButton* filter_buses_ = nullptr;
+  NetFilter net_filter_ = NetFilter::kAll;
   QGraphicsScene* scene_ = nullptr;
   QGraphicsView* view_widget_ = nullptr;
   std::function<void()> on_action_;

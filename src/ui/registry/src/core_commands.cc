@@ -2836,13 +2836,59 @@ std::string SchematicText(
   return out;
 }
 
+// The clock nets of one block diagram, resolved from the
+// session's constraint set (GUI refactor U4): a net is a clock
+// when a create_clock or create_generated_clock row targets
+// it. A target naming a port or net directly (the stored
+// target spec is the object name; get_* wrappers were
+// normalized away when the row was stored) names the net of
+// that name. A target of the form instance/pin names the net
+// holding that endpoint, which is how a generated clock on a
+// divider's output pin names its net. Deeper hierarchical
+// targets do not resolve at this level and are skipped: the
+// diagram marks only what it can prove.
+std::set<std::string> ClockNetNames(
+    const synth::YosysEngine::BlockDiagramData& diagram,
+    const db::ConstraintSet& constraints) {
+  std::set<std::string> clocks;
+  for (const db::Constraint& row : constraints.all()) {
+    if (row.kind != db::ConstraintKind::kClock &&
+        row.kind != db::ConstraintKind::kGeneratedClock) {
+      continue;
+    }
+    const std::string& target = row.target_spec;
+    if (target.empty()) continue;
+    const std::size_t slash = target.rfind('/');
+    if (slash == std::string::npos) {
+      clocks.insert(target);
+      continue;
+    }
+    const std::string instance = target.substr(0, slash);
+    const std::string pin = target.substr(slash + 1);
+    for (const auto& net : diagram.nets) {
+      for (const auto& endpoint : net.endpoints) {
+        if (endpoint.block == instance && endpoint.port == pin) {
+          clocks.insert(net.name);
+        }
+      }
+    }
+  }
+  return clocks;
+}
+
 // Renders one block diagram in the same key=value line style as
 // HierarchyText, so the GUI model parses it with the same rules:
 // names are plain Verilog identifiers, so comma lists are
 // unambiguous, and an empty list renders as an empty value,
-// never omitted.
+// never omitted. Each net line also carries width=<n>, the
+// wire's bit width, and a clock net (see ClockNetNames) carries
+// kind=clock, so the block diagram can label a bus and style a
+// clock (GUI refactor U4).
 std::string BlockDiagramText(
-    const synth::YosysEngine::BlockDiagramData& diagram) {
+    const synth::YosysEngine::BlockDiagramData& diagram,
+    const db::ConstraintSet& constraints) {
+  const std::set<std::string> clocks =
+      ClockNetNames(diagram, constraints);
   std::string out = "module=" + diagram.module + "\n";
   for (const auto& port : diagram.parent_ports) {
     out += "parent port=" + port.name + " direction=" + port.direction +
@@ -2869,7 +2915,10 @@ std::string BlockDiagramText(
       terminals += terminal;
     }
     out += "net name=" + net.name + " blocks=" + blocks +
-           " terminals=" + terminals + "\n";
+           " terminals=" + terminals +
+           " width=" + std::to_string(net.width);
+    if (clocks.count(net.name) != 0) out += " kind=clock";
+    out += "\n";
   }
   return out;
 }
@@ -12911,7 +12960,8 @@ void RegisterCoreCommands(CommandRegistry& registry) {
         if (!diagram.ok()) {
           return FromStatus(diagram.status());
         }
-        return CommandResult::Ok(BlockDiagramText(diagram.value()));
+        return CommandResult::Ok(
+            BlockDiagramText(diagram.value(), ctx.project.constraints));
       });
 
   // Reports one module's gate-level schematic for the live

@@ -1848,12 +1848,12 @@ TEST(CoreCommands, SynthBlocksTopReportsBlocksAndNets) {
             "parent port=y direction=out\n"
             "block instance=u_ctrl module=ctrl ports=sel:in,op:out\n"
             "block instance=u_mid module=mid ports=a:in,b:in,y:out\n"
-            "net name=a blocks=u_mid:a terminals=a\n"
-            "net name=b blocks=u_mid:b terminals=b\n"
-            "net name=m blocks=u_mid:y terminals=\n"
-            "net name=op blocks=u_ctrl:op terminals=\n"
-            "net name=sel blocks=u_ctrl:sel terminals=sel\n"
-            "net name=y blocks= terminals=y\n");
+            "net name=a blocks=u_mid:a terminals=a width=4\n"
+            "net name=b blocks=u_mid:b terminals=b width=4\n"
+            "net name=m blocks=u_mid:y terminals= width=4\n"
+            "net name=op blocks=u_ctrl:op terminals= width=1\n"
+            "net name=sel blocks=u_ctrl:sel terminals=sel width=1\n"
+            "net name=y blocks= terminals=y width=4\n");
 }
 
 TEST(CoreCommands, SynthBlocksLeafReportsParentsOnly) {
@@ -1871,10 +1871,57 @@ TEST(CoreCommands, SynthBlocksLeafReportsParentsOnly) {
             "parent port=a direction=in\n"
             "parent port=b direction=in\n"
             "parent port=y direction=out\n"
-            "net name=a blocks= terminals=a\n"
-            "net name=b blocks= terminals=b\n"
-            "net name=y blocks= terminals=y\n");
+            "net name=a blocks= terminals=a width=4\n"
+            "net name=b blocks= terminals=b width=4\n"
+            "net name=y blocks= terminals=y width=4\n");
 }
+
+#if defined(EOS_CLOCKED_DEMO_DIR) && defined(EOS_MOCK_PDK_DIR)
+// U4 acceptance: on the clocked demo, the top's clock nets
+// carry kind=clock (clk from its create_clock port target,
+// div_q from the generated clock's u_div/q pin target) and
+// the buses carry their widths (data 8, result 16).
+TEST(CoreCommands, SynthBlocksClockedDemoMarksClocksAndWidths) {
+  const std::string demo_dir = EOS_CLOCKED_DEMO_DIR;
+  Shell shell;
+  ASSERT_TRUE(
+      shell.Run("create_scenario", {"func_tt", "func", "tt", "estimate"})
+          .ok);
+  ASSERT_TRUE(shell.Run("read_filelist", {demo_dir + "/design.f", "clk_top"})
+                  .ok);
+  ASSERT_TRUE(shell.Run("read_sdc", {demo_dir + "/clk_top.sdc"}).ok);
+  ASSERT_TRUE(shell.Run("elaborate").ok);
+  const CommandResult blocks = shell.Run("synth_blocks", {"clk_top"});
+  ASSERT_TRUE(blocks.ok) << blocks.message;
+  EXPECT_NE(blocks.payload.find("net name=clk blocks="),
+            std::string::npos);
+  EXPECT_NE(blocks.payload.find("terminals=clk width=1 kind=clock\n"),
+            std::string::npos);
+  // div_q's endpoints: the divider's q output and the divided
+  // counter's clock input. (The capture instance u_cap is
+  // pruned at elaboration: its only output is unconnected.)
+  EXPECT_NE(blocks.payload.find("net name=div_q blocks=u_cnt:clk,"
+                                "u_div:q terminals= width=1 "
+                                "kind=clock\n"),
+            std::string::npos);
+  EXPECT_NE(blocks.payload.find("net name=data blocks="),
+            std::string::npos);
+  EXPECT_NE(blocks.payload.find("terminals=data width=8\n"),
+            std::string::npos);
+  EXPECT_NE(blocks.payload.find("net name=result blocks="),
+            std::string::npos);
+  EXPECT_NE(blocks.payload.find("terminals=result width=16\n"),
+            std::string::npos);
+  // No other net is a clock: exactly two kind=clock marks.
+  std::size_t clocks = 0;
+  for (std::size_t at = blocks.payload.find("kind=clock");
+       at != std::string::npos;
+       at = blocks.payload.find("kind=clock", at + 1)) {
+    ++clocks;
+  }
+  EXPECT_EQ(clocks, 2u);
+}
+#endif  // EOS_CLOCKED_DEMO_DIR && EOS_MOCK_PDK_DIR
 
 TEST(CoreCommands, SynthSchematicFailsFastWhenNotElaborated) {
   Shell shell;
@@ -2986,12 +3033,12 @@ TEST(CoreCommands, SynthBlocksFlatReportsPortsOnly) {
             "parent port=d direction=in\n"
             "parent port=y1 direction=out\n"
             "parent port=y2 direction=out\n"
-            "net name=a blocks= terminals=a\n"
-            "net name=b blocks= terminals=b\n"
-            "net name=c blocks= terminals=c\n"
-            "net name=d blocks= terminals=d\n"
-            "net name=y1 blocks= terminals=y1\n"
-            "net name=y2 blocks= terminals=y2\n");
+            "net name=a blocks= terminals=a width=1\n"
+            "net name=b blocks= terminals=b width=1\n"
+            "net name=c blocks= terminals=c width=1\n"
+            "net name=d blocks= terminals=d width=1\n"
+            "net name=y1 blocks= terminals=y1 width=1\n"
+            "net name=y2 blocks= terminals=y2 width=1\n");
 }
 
 // The schematic for the flat optloop, from the live elaborated

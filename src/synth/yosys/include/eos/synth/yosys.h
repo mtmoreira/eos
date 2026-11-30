@@ -327,11 +327,16 @@ class YosysEngine {
   // One net of a module's block diagram: a wire, its endpoints
   // on blocks, and the parent ports it touches. A wire with no
   // block endpoint and no parent port is internal glue between
-  // primitives and is not reported.
+  // primitives and is not reported. Nets are per wire vector,
+  // never per bit: a multi-bit connection contributes one
+  // endpoint, and width is the wire's bit width, so the block
+  // diagram can label a bus with its width (mirroring
+  // SchematicNet::width).
   struct BlockNet {
     std::string name;
     std::vector<BlockNetEndpoint> endpoints;
     std::vector<std::string> terminals;
+    int width = 1;
   };
 
   // A module's block diagram: its parent ports in declaration

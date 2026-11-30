@@ -1160,6 +1160,7 @@ Result<YosysEngine::BlockDiagramData> YosysEngine::BlockDiagram(
     Yosys::RTLIL::Wire* wire = entry.second;
     YosysEngine::BlockNet net;
     net.name = wire->name.unescape();
+    net.width = wire->width;
     if (wire->port_id != 0) net.terminals.push_back(net.name);
     for (Yosys::RTLIL::Cell* cell : block_cells) {
       for (const auto& connection : cell->connections()) {

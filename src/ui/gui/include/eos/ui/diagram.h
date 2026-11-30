@@ -40,12 +40,24 @@ struct DiagramNetEndpoint {
 };
 
 // One net of a level: a wire, its endpoints on blocks, and the
-// parent ports it touches.
+// parent ports it touches. Width is the wire's bit width from
+// the payload's width= field; 0 means the payload carried no
+// width (payloads from before the field existed), and such a
+// net renders unlabeled rather than with a guessed width.
+// Clock is true when the payload's kind=clock marks the net
+// as an SDC clock net.
 struct DiagramNet {
   std::string name;
   std::vector<DiagramNetEndpoint> endpoints;
   std::vector<std::string> terminals;
+  int width = 0;
+  bool clock = false;
 };
+
+// The display label of a diagram net: the name alone, or the
+// name and its width ("data [8]") for a multi-bit bus whose
+// width the payload carried. Mirrors the schematic's NetLabel.
+std::string DiagramNetLabel(const DiagramNet& net);
 
 class DiagramModel {
  public:
@@ -53,14 +65,18 @@ class DiagramModel {
   // then "parent port=<name> direction=<dir>" lines, "block
   // instance=<name> module=<module> ports=<p:dir,...>" lines,
   // and "net name=<wire> blocks=<inst:port,...>
-  // terminals=<port,...>" lines. Returns false (diagram
-  // unchanged) on any malformed line, unknown key, missing
-  // module line, duplicate parent port, block, or net,
-  // duplicate port within a block, endpoint on an unknown block
-  // or port, terminal on an unknown parent port, an unknown
-  // direction, a net with neither endpoints nor terminals, or
-  // an empty name. A successful load replaces the previous
-  // diagram.
+  // terminals=<port,...> [width=<n>] [kind=clock]" lines. The
+  // width and kind fields are optional: a payload from before
+  // they existed still parses, with width 0 (unknown) and no
+  // clock mark. A width that is not a positive integer or a
+  // kind other than clock or signal is malformed. Returns
+  // false (diagram unchanged) on any malformed line, unknown
+  // key, missing module line, duplicate parent port, block,
+  // or net, duplicate port within a block, endpoint on an
+  // unknown block or port, terminal on an unknown parent
+  // port, an unknown direction, a net with neither endpoints
+  // nor terminals, or an empty name. A successful load
+  // replaces the previous diagram.
   bool LoadPayload(const std::string& payload);
   void Clear();
 
