@@ -5818,6 +5818,40 @@ END NETS
 END DESIGN
 )DEF";
 
+// U6b: the floorplan fixture with one dangling net: u3's Y
+// pin connects to nothing, so the route run leaves
+// n_dangling unwired and route_summary reports its pin
+// center.
+const char kFloorplanDanglingDef[] = R"DEF(VERSION 5.8 ;
+DIVIDERCHAR "/" ;
+BUSBITCHARS "[]" ;
+DESIGN top ;
+UNITS DISTANCE MICRONS 1000 ;
+DIEAREA ( 0 0 ) ( 10000 10000 ) ;
+COMPONENTS 3 ;
+- u1 BUFX2 + PLACED ( 1000 1000 ) N ;
+- u2 BUFX2 + PLACED ( 2000 1000 ) N ;
+- u3 BUFX2 + PLACED ( 3000 1000 ) N ;
+END COMPONENTS
+PINS 2 ;
+- in1 + NET n_in + DIRECTION INPUT + USE SIGNAL
+  + PORT
+  + LAYER metal1 ( -50 -50 ) ( 50 50 )
+  + PLACED ( 0 5000 ) N ;
+- out1 + NET n_out + DIRECTION OUTPUT + USE SIGNAL
+  + PORT
+  + LAYER metal1 ( -50 -50 ) ( 50 50 )
+  + PLACED ( 10000 5000 ) N ;
+END PINS
+NETS 4 ;
+- n_in ( PIN in1 ) ( u1 A ) ;
+- n_mid ( u1 Y ) ( u2 A ) ;
+- n_out ( u2 Y ) ( PIN out1 ) ;
+- n_dangling ( u3 Y ) ;
+END NETS
+END DESIGN
+)DEF";
+
 TEST(CoreCommands, FloorplanRunsOnImportedDesign) {
   TimingTempDir dir;
   db::OdbDatabase database;
@@ -12278,6 +12312,12 @@ TEST(CoreCommands, RouteSummaryReportsRecordedRun) {
             std::string::npos);
   EXPECT_NE(summary.payload.find("die="), std::string::npos);
   EXPECT_NE(summary.payload.find("core="), std::string::npos);
+  // U6b: the header carries the database units and the site
+  // grid the layout canvas snaps rulers to (the mock site
+  // em_site is 0.2 by 3.2 um; the mock tech is 2000 DBU/um,
+  // so the site is 400 by 6400 DBU).
+  EXPECT_EQ(RouteHeaderInt(summary.payload, "dbu_per_micron"), 2000);
+  EXPECT_NE(summary.payload.find("site=400,6400"), std::string::npos);
   // One layer line per layer in range (10 on the mock), with
   // the payload's per-layer numbers.
   EXPECT_EQ(CountRouteLines(summary.payload, "layer "), 10);
@@ -12299,6 +12339,42 @@ TEST(CoreCommands, RouteSummaryReportsRecordedRun) {
   EXPECT_EQ(CountRouteLines(summary.payload, "unwired "),
             static_cast<int>(total - routed));
   EXPECT_EQ(summary.payload.find("sta_note"), std::string::npos);
+}
+
+// U6b: the small routed fixture with one dangling net
+// reports the header units and site grid and the unwired
+// line's pin center. The DEF places u3 at (3000,1000),
+// but place re-places it; the measured placed Y center
+// (cell-local (360,150) from the 0.26..0.46 by 0.05..0.25
+// um pin rect) is (4960,5290) DBU.
+TEST(CoreCommands, RouteSummaryReportsUnitsSiteAndUnwiredPins) {
+  TimingTempDir dir;
+  db::OdbDatabase database;
+  ASSERT_TRUE(database.ReadLef(dir.Write("cells.lef", kFinishLef)).ok());
+  ASSERT_TRUE(
+      database.ReadDef(dir.Write("top.def", kFloorplanDanglingDef))
+          .ok());
+  const std::string db_path = dir.Path("top.odb");
+  ASSERT_TRUE(database.WriteDb(db_path).ok());
+  Shell shell;
+  ASSERT_TRUE(shell.Run("import_odb", {db_path}).ok);
+  ASSERT_TRUE(
+      shell.Run("read_liberty",
+                {"tt", dir.Write("cells.lib", kTimingLiberty)}).ok);
+  ASSERT_TRUE(shell.Run("floorplan", {}).ok);
+  ASSERT_TRUE(shell.Run("place", {}).ok);
+  const CommandResult route = shell.Run("route", {});
+  ASSERT_TRUE(route.ok) << route.message;
+  const CommandResult summary = shell.Run("route_summary");
+  ASSERT_TRUE(summary.ok) << summary.message;
+  EXPECT_EQ(RouteHeaderInt(summary.payload, "dbu_per_micron"), 1000);
+  EXPECT_NE(summary.payload.find("site=460,2720"), std::string::npos);
+  EXPECT_EQ(RouteHeaderInt(summary.payload, "routed"), 3);
+  EXPECT_EQ(RouteHeaderInt(summary.payload, "total"), 4);
+  EXPECT_EQ(CountRouteLines(summary.payload, "unwired "), 1);
+  EXPECT_NE(
+      summary.payload.find("unwired net=n_dangling pins=4960,5290"),
+      std::string::npos);
 }
 
 // F6 record semantics: a second route in the same session

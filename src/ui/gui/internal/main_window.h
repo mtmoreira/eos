@@ -216,6 +216,12 @@ class MainWindow : public QMainWindow {
   // activates the Layout tab when a canvas newly shows, and
   // only then: a later refresh never yanks the user back.
   bool physical_was_showing_ = false;
+  // The layout canvas cursor position in DBU, from the
+  // LayoutView cursor callback (U6b). The status bar shows
+  // it only while the Layout tab is active.
+  int cursor_x_dbu_ = 0;
+  int cursor_y_dbu_ = 0;
+  bool cursor_known_ = false;
   // The stage preset Refresh last applied to the Layout
   // subwindow ("floorplan", "placed", "routed", "gds", or
   // empty when no physical stage was chosen). Refresh

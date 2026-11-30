@@ -1,6 +1,7 @@
 // route: the GUI's route model (L6 interface, Qt-free).
 #include "eos/ui/route.h"
 
+#include <cmath>
 #include <cstdlib>
 #include <map>
 #include <set>
@@ -142,12 +143,28 @@ bool RouteModel::LoadPayload(const std::string& payload) {
   if (space == std::string::npos) return false;
   if (line.substr(0, space) != "route") return false;
   std::map<std::string, std::string> header;
+  // The header's twelve keys are required; the U6b keys
+  // "dbu_per_micron" and "site" are optional, so payloads
+  // written before the extension still parse.
   if (!LineFields(line.substr(space + 1), &header) ||
-      !OnlyKeys(header, {"routed", "total", "guides", "overflow",
-                         "violations", "detailed_iterations",
-                         "detailed_bound", "stopped_at_bound",
-                         "liberty_corner", "die", "core"})) {
+      !HasKeys(header, {"routed", "total", "guides", "overflow",
+                        "violations", "detailed_iterations",
+                        "detailed_bound", "stopped_at_bound",
+                        "liberty_corner", "die", "core"})) {
     return false;
+  }
+  for (const auto& entry : header) {
+    if (entry.first != "routed" && entry.first != "total" &&
+        entry.first != "guides" && entry.first != "overflow" &&
+        entry.first != "violations" &&
+        entry.first != "detailed_iterations" &&
+        entry.first != "detailed_bound" &&
+        entry.first != "stopped_at_bound" &&
+        entry.first != "liberty_corner" && entry.first != "die" &&
+        entry.first != "core" && entry.first != "dbu_per_micron" &&
+        entry.first != "site") {
+      return false;
+    }
   }
   RouteModel next;
   if (!ParseCount(header["routed"], &next.routed_) ||
@@ -185,6 +202,31 @@ bool RouteModel::LoadPayload(const std::string& payload) {
   if (!ParseRect(header["die"], &next.die_) ||
       !ParseRect(header["core"], &next.core_)) {
     return false;
+  }
+  // The optional U6b keys, when present, must parse: a bad
+  // scale or site fails the load instead of rendering with a
+  // wrong one.
+  const auto dbu_it = header.find("dbu_per_micron");
+  if (dbu_it != header.end()) {
+    if (!ParseDouble(dbu_it->second, &next.dbu_per_micron_) ||
+        !std::isfinite(next.dbu_per_micron_) ||
+        next.dbu_per_micron_ <= 0.0) {
+      return false;
+    }
+  }
+  const auto site_it = header.find("site");
+  if (site_it != header.end()) {
+    const std::string& text = site_it->second;
+    const std::size_t comma = text.find(',');
+    if (comma == std::string::npos ||
+        text.find(',', comma + 1) != std::string::npos) {
+      return false;
+    }
+    if (!ParseInt(text.substr(0, comma), &next.site_[0]) ||
+        !ParseInt(text.substr(comma + 1), &next.site_[1]) ||
+        next.site_[0] <= 0 || next.site_[1] <= 0) {
+      return false;
+    }
   }
   if (next.routed_ > next.total_) return false;
 
@@ -327,9 +369,42 @@ bool RouteModel::LoadPayload(const std::string& payload) {
       next.vias_.push_back(std::move(via));
     } else if (kind == "unwired") {
       if (seen_sta_note || !next.slacks_.empty()) return false;
-      if (!OnlyKeys(fields, {"net"})) return false;
+      if (!OnlyKeys(fields, {"net"}) &&
+          !OnlyKeys(fields, {"net", "pins"})) {
+        return false;
+      }
       if (fields["net"].empty()) return false;
       next.unwired_nets_.push_back(fields["net"]);
+      const auto pins_it = fields.find("pins");
+      if (pins_it != fields.end()) {
+        // The pin centers are a single token of
+        // comma-separated coordinates: an even count, at
+        // least one point.
+        std::vector<std::string> parts;
+        std::size_t start = 0;
+        const std::string& pins_text = pins_it->second;
+        while (true) {
+          const std::size_t comma = pins_text.find(',', start);
+          if (comma == std::string::npos) {
+            parts.push_back(pins_text.substr(start));
+            break;
+          }
+          parts.push_back(pins_text.substr(start, comma - start));
+          start = comma + 1;
+        }
+        if (parts.size() < 2 || parts.size() % 2 != 0) return false;
+        RouteUnwiredNet entry;
+        entry.net = fields["net"];
+        for (std::size_t i = 0; i < parts.size(); i += 2) {
+          int x = 0;
+          int y = 0;
+          if (!ParseInt(parts[i], &x) || !ParseInt(parts[i + 1], &y)) {
+            return false;
+          }
+          entry.pins.push_back({x, y});
+        }
+        next.unwired_pins_.push_back(std::move(entry));
+      }
     } else if (kind == "slack") {
       if (seen_sta_note) return false;
       if (!OnlyKeys(fields, {"scene", "worst_slack_ns"})) return false;
@@ -376,8 +451,11 @@ void RouteModel::Clear() {
   segments_.clear();
   vias_.clear();
   unwired_nets_.clear();
+  unwired_pins_.clear();
   slacks_.clear();
   sta_note_.clear();
+  dbu_per_micron_ = 0.0;
+  site_ = {0, 0};
 }
 
 std::vector<const RouteSegment*> RouteModel::WiresForLayer(

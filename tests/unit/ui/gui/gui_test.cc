@@ -54,6 +54,8 @@
 #include <QGraphicsView>
 #include <QHeaderView>
 #include <QMouseEvent>
+#include <QWheelEvent>
+#include <QGraphicsEllipseItem>
 #include <QPlainTextEdit>
 #include <QPushButton>
 #include <QTreeWidget>
@@ -110,6 +112,7 @@ using eos::ui::LayerPaletteView;
 using eos::ui::LayoutGdsRowName;
 using eos::ui::LayoutLayerModel;
 using eos::ui::LayoutLayerRow;
+using eos::ui::LayoutProbeEntry;
 using eos::ui::LayoutStipple;
 using eos::ui::LayoutViaRowName;
 using eos::ui::LayoutView;
@@ -2678,6 +2681,24 @@ const char kRouteSummaryPayload[] =
     "via net=clk layers=em1-em2 x=400 y=100\n"
     "slack scene=func_tt worst_slack_ns=1.25\n";
 
+// U6b: the same run with the units and site grid U6b added
+// to the header, and one unwired net with its pin centers:
+// the layout canvas snaps rulers to the site grid and draws
+// the unwired net's flight lines from the pins.
+const char kRouteSummaryUnitsPayload[] =
+    "route routed=2 total=3 guides=12 overflow=0 violations=0 "
+    "detailed_iterations=2 detailed_bound=64 stopped_at_bound=false "
+    "liberty_corner=tt die=0,0,5000,5000 core=0,0,5000,5000 "
+    "dbu_per_micron=1000 site=460,2720\n"
+    "layer number=1 name=em1 capacity=100 usage=40 overflow=0\n"
+    "layer number=2 name=em2 capacity=100 usage=30 overflow=0\n"
+    "wire net=clk layer=em1 width=200 "
+    "points=100,100,400,100,400,400\n"
+    "wire net=div_q layer=em2 width=200 points=200,200,200,500\n"
+    "via net=clk layers=em1-em2 x=400 y=100\n"
+    "unwired net=n_dangling pins=3360,1150\n"
+    "slack scene=func_tt worst_slack_ns=1.25\n";
+
 // F6: the same run with the STA unavailable note instead of a
 // slack line, the posture the clocked demo reports until the
 // SDC pin-resolution fix lands.
@@ -4988,6 +5009,69 @@ TEST(RouteModel, RejectsMalformedPayloads) {
   ASSERT_TRUE(model.LoadPayload(kRouteSummaryPayload));
   EXPECT_FALSE(model.LoadPayload("garbage\n"));
   EXPECT_EQ(model.Segments().size(), 2u);
+}
+
+// U6b: the header's units and site grid, and the unwired
+// net's pin centers, parse; a payload without the new keys
+// still parses, with unknown units and no site grid.
+TEST(RouteModel, ParsesUnitsSiteAndUnwiredPins) {
+  RouteModel model;
+  ASSERT_TRUE(model.LoadPayload(kRouteSummaryUnitsPayload));
+  EXPECT_DOUBLE_EQ(model.DbuPerMicron(), 1000.0);
+  ASSERT_TRUE(model.HasSite());
+  EXPECT_EQ(model.SiteSize(), (std::array<int, 2>{460, 2720}));
+  ASSERT_EQ(model.UnwiredPins().size(), 1u);
+  EXPECT_EQ(model.UnwiredPins()[0].net, "n_dangling");
+  ASSERT_EQ(model.UnwiredPins()[0].pins.size(), 1u);
+  EXPECT_EQ(model.UnwiredPins()[0].pins[0],
+            (std::pair<int, int>{3360, 1150}));
+  ASSERT_EQ(model.UnwiredNets().size(), 1u);
+  EXPECT_EQ(model.UnwiredNets()[0], "n_dangling");
+
+  RouteModel old;
+  ASSERT_TRUE(old.LoadPayload(kRouteSummaryPayload));
+  EXPECT_DOUBLE_EQ(old.DbuPerMicron(), 0.0);
+  EXPECT_FALSE(old.HasSite());
+  EXPECT_TRUE(old.UnwiredPins().empty());
+}
+
+// U6b: a bad scale or site, an unknown header key, or a bad
+// pins list fails the load instead of rendering with a wrong
+// one.
+TEST(RouteModel, RejectsMalformedUnitsSiteAndPins) {
+  const std::string header =
+      "route routed=2 total=3 guides=12 overflow=0 violations=0 "
+      "detailed_iterations=2 detailed_bound=64 stopped_at_bound=false "
+      "liberty_corner=tt die=0,0,5000,5000 core=0,0,5000,5000 ";
+  const std::string rest =
+      "\n"
+      "layer number=1 name=em1 capacity=100 usage=40 overflow=0\n"
+      "wire net=clk layer=em1 width=200 points=100,100,400,100\n"
+      "unwired net=n_dangling\n";
+  const std::string geometry =
+      "layer number=1 name=em1 capacity=100 usage=40 overflow=0\n"
+      "wire net=clk layer=em1 width=200 points=100,100,400,100\n";
+  const std::string bad[] = {
+      header + "dbu_per_micron=0" + rest,
+      header + "dbu_per_micron=-1000" + rest,
+      header + "dbu_per_micron=abc" + rest,
+      header + "site=0,2720" + rest,
+      header + "site=460,0" + rest,
+      header + "site=460" + rest,
+      header + "site=460,2720,100" + rest,
+      header + "site=abc,2720" + rest,
+      header + "bogus=1" + rest,
+      // An odd pin count on the unwired line.
+      header + "\n" + geometry +
+          "unwired net=n_dangling pins=3360\n",
+      // An empty pins value.
+      header + "\n" + geometry + "unwired net=n_dangling pins=\n",
+  };
+  for (const std::string& payload : bad) {
+    RouteModel model;
+    EXPECT_FALSE(model.LoadPayload(payload)) << "payload: " << payload;
+    EXPECT_FALSE(model.Loaded());
+  }
 }
 
 TEST(ExtractModel, ParsesRecordedRun) {
@@ -8292,6 +8376,346 @@ TEST(LayoutView, PaletteRowHidesItsGeometry) {
   EXPECT_EQ(OutlineSceneItems<QGraphicsRectItem>(canvas.Scene())
                 .size(),
             3u);
+}
+
+// U6b: tracing a net highlights its wire and via in yellow,
+// dims the other net's geometry, and draws the traced net's
+// flight line; clearing the trace restores the row colors.
+TEST(LayoutView, TraceHighlightsNetAndDimsOthers) {
+  OutlineTestApp();
+  CommandRegistry registry;
+  CommandContext context;
+  SessionView view(registry, context);
+  RegisterRouteSummaryCommand(registry, kRouteSummaryUnitsPayload, true);
+  view.RefreshRoute();
+  ASSERT_TRUE(view.Route().Loaded());
+  LayoutLayerModel layers = LayoutLayersFor(view);
+  LayoutView canvas(view, layers);
+  canvas.Refresh();
+  ASSERT_EQ(OutlineSceneItems<QGraphicsPolygonItem>(canvas.Scene())
+                .size(),
+            2u);
+  for (const QGraphicsPolygonItem* wire :
+       OutlineSceneItems<QGraphicsPolygonItem>(canvas.Scene())) {
+    EXPECT_NE(wire->pen().color(), Qt::yellow);
+  }
+  // The unwired net's single pin draws as a marker dot.
+  EXPECT_EQ(OutlineSceneItems<QGraphicsEllipseItem>(canvas.Scene())
+                .size(),
+            1u);
+  EXPECT_TRUE(
+      OutlineSceneItems<QGraphicsLineItem>(canvas.Scene()).empty());
+
+  canvas.TraceNet("clk");
+  std::size_t yellow_wires = 0;
+  std::size_t dimmed_wires = 0;
+  for (const QGraphicsPolygonItem* wire :
+       OutlineSceneItems<QGraphicsPolygonItem>(canvas.Scene())) {
+    if (wire->toolTip().toStdString() == "clk (em1)") {
+      EXPECT_EQ(wire->pen().color(), Qt::yellow);
+      ++yellow_wires;
+    } else {
+      EXPECT_EQ(wire->toolTip().toStdString(), "div_q (em2)");
+      EXPECT_EQ(wire->pen().color().alpha(), 64);
+      ++dimmed_wires;
+    }
+  }
+  EXPECT_EQ(yellow_wires, 1u);
+  EXPECT_EQ(dimmed_wires, 1u);
+  // The traced via draws yellow; the traced net's flight
+  // line joins its wire endpoints.
+  std::size_t yellow_vias = 0;
+  for (const QGraphicsRectItem* rect :
+       OutlineSceneItems<QGraphicsRectItem>(canvas.Scene())) {
+    if (rect->toolTip().toStdString() == "clk (em1-em2)") {
+      EXPECT_EQ(rect->pen().color(), Qt::yellow);
+      ++yellow_vias;
+    }
+  }
+  EXPECT_EQ(yellow_vias, 1u);
+  EXPECT_EQ(OutlineSceneItems<QGraphicsLineItem>(canvas.Scene())
+                .size(),
+            1u);
+
+  canvas.TraceNet("");
+  for (const QGraphicsPolygonItem* wire :
+       OutlineSceneItems<QGraphicsPolygonItem>(canvas.Scene())) {
+    EXPECT_NE(wire->pen().color(), Qt::yellow);
+  }
+  EXPECT_TRUE(
+      OutlineSceneItems<QGraphicsLineItem>(canvas.Scene()).empty());
+}
+
+// U6b: a ruler snaps both ends to the site grid from the
+// route payload and reports the DBU distance with the
+// payload's µm conversion.
+TEST(LayoutView, RulerSnapsToSiteGridAndReportsMicrons) {
+  OutlineTestApp();
+  CommandRegistry registry;
+  CommandContext context;
+  SessionView view(registry, context);
+  RegisterRouteSummaryCommand(registry, kRouteSummaryUnitsPayload, true);
+  view.RefreshRoute();
+  ASSERT_TRUE(view.Route().Loaded());
+  LayoutLayerModel layers = LayoutLayersFor(view);
+  LayoutView canvas(view, layers);
+  canvas.Refresh();
+  EXPECT_DOUBLE_EQ(canvas.DbuPerMicron(), 1000.0);
+  // (100,100) snaps to the (0,0) grid point, (1000,100) to
+  // (920,0): the site is 460 by 2720 from the die origin.
+  const std::size_t ruler =
+      canvas.AddRuler(QPointF(100, 100), QPointF(1000, 100));
+  EXPECT_EQ(canvas.RulerText(ruler),
+            "920 DBU (0.920 µm), dx=920, dy=0");
+  EXPECT_EQ(canvas.CursorText(920, 0), "920, 0 DBU (0.920, 0.000 µm)");
+  EXPECT_EQ(OutlineSceneItems<QGraphicsLineItem>(canvas.Scene())
+                .size(),
+            1u);
+  canvas.ClearRulers();
+  EXPECT_EQ(canvas.RulerText(ruler), "");
+  EXPECT_TRUE(
+      OutlineSceneItems<QGraphicsLineItem>(canvas.Scene()).empty());
+}
+
+// U6b: a bookmark restores the view and the visible rows it
+// was taken with.
+TEST(LayoutView, BookmarkRoundTripRestoresViewAndRows) {
+  OutlineTestApp();
+  CommandRegistry registry;
+  CommandContext context;
+  SessionView view(registry, context);
+  RegisterRouteSummaryCommand(registry, kRouteSummaryPayload, true);
+  view.RefreshRoute();
+  ASSERT_TRUE(view.Route().Loaded());
+  LayoutLayerModel layers = LayoutLayersFor(view);
+  LayoutView canvas(view, layers);
+  canvas.show();
+  QApplication::processEvents();
+  canvas.Refresh();
+  QApplication::processEvents();
+  layers.SetVisible("BEOL", "em1", false);
+  canvas.Refresh();
+  const QPointF center_before = canvas.View()->mapToScene(
+      canvas.View()->viewport()->rect().center());
+  const double scale_before = canvas.View()->transform().m11();
+  canvas.AddBookmark("no-em1");
+  EXPECT_EQ(canvas.BookmarkNames(),
+            std::vector<std::string>{"no-em1"});
+  layers.AllVisible();
+  canvas.Refresh();
+  EXPECT_EQ(OutlineSceneItems<QGraphicsPolygonItem>(canvas.Scene())
+                .size(),
+            2u);
+  canvas.ZoomToBox(QRectF(0, -5000, 2500, 2500));
+  EXPECT_GT(canvas.View()->transform().m11(), scale_before);
+  ASSERT_TRUE(canvas.ApplyBookmark("no-em1"));
+  EXPECT_FALSE(layers.Find("BEOL", "em1")->visible);
+  EXPECT_EQ(OutlineSceneItems<QGraphicsPolygonItem>(canvas.Scene())
+                .size(),
+            1u);
+  const QPointF center_after = canvas.View()->mapToScene(
+      canvas.View()->viewport()->rect().center());
+  // centerOn scrolls in whole viewport pixels, so the
+  // restored center lands within a couple of pixels of the
+  // bookmarked one, not exactly on it.
+  EXPECT_NEAR(center_after.x(), center_before.x(), 25.0);
+  EXPECT_NEAR(center_after.y(), center_before.y(), 25.0);
+  EXPECT_DOUBLE_EQ(canvas.View()->transform().m11(), scale_before);
+}
+
+// U6b: probing a via point lists the via and its net (and
+// the wire under it), most-specific first.
+TEST(LayoutView, ProbeListsViaAndNetAtViaPoint) {
+  OutlineTestApp();
+  CommandRegistry registry;
+  CommandContext context;
+  SessionView view(registry, context);
+  RegisterRouteSummaryCommand(registry, kRouteSummaryPayload, true);
+  view.RefreshRoute();
+  ASSERT_TRUE(view.Route().Loaded());
+  LayoutLayerModel layers = LayoutLayersFor(view);
+  LayoutView canvas(view, layers);
+  canvas.show();
+  QApplication::processEvents();
+  canvas.Refresh();
+  const std::vector<LayoutProbeEntry> entries =
+      canvas.ProbeAt(QPointF(400, 100));
+  bool saw_via = false;
+  bool saw_wire = false;
+  for (const LayoutProbeEntry& entry : entries) {
+    if (entry.kind == "via" && entry.net == "clk") saw_via = true;
+    if (entry.kind == "wire" && entry.net == "clk") saw_wire = true;
+  }
+  EXPECT_TRUE(saw_via);
+  EXPECT_TRUE(saw_wire);
+  ASSERT_FALSE(entries.empty());
+  // The via is the most specific object at the point.
+  EXPECT_EQ(entries.front().kind, "via");
+}
+
+// U6b: depth 0 shows the top structure's shapes only (2
+// boundaries + 1 path); depth 1 and up show the full
+// flatten (6 polygons).
+TEST(LayoutView, DepthZeroShowsTopStructureOnly) {
+  OutlineTestApp();
+  CommandRegistry registry;
+  CommandContext context;
+  SessionView view(registry, context);
+  RegisterGdsSummaryCommand(registry, kGdsSummaryPayload, true, nullptr);
+  context.gds.written = true;
+  context.gds.path = "clk_top.gds";
+  context.gds.size_bytes = 4321;
+  view.RefreshGds();
+  ASSERT_TRUE(view.Gds().Loaded());
+  LayoutLayerModel layers = LayoutLayersFor(view);
+  LayoutView canvas(view, layers);
+  canvas.SetSource(LayoutView::Source::kGds);
+  canvas.SetDepth(0);
+  canvas.Refresh();
+  EXPECT_EQ(OutlineSceneItems<QGraphicsPolygonItem>(canvas.Scene())
+                .size(),
+            3u);
+  canvas.SetDepth(1);
+  canvas.Refresh();
+  EXPECT_EQ(OutlineSceneItems<QGraphicsPolygonItem>(canvas.Scene())
+                .size(),
+            6u);
+}
+
+// U6b: back/forward walk the navigation history: a zoom
+// then Back restores the fitted transform, Forward re-applies
+// the zoom.
+TEST(LayoutView, HistoryBackRestoresTransform) {
+  OutlineTestApp();
+  CommandRegistry registry;
+  CommandContext context;
+  SessionView view(registry, context);
+  RegisterRouteSummaryCommand(registry, kRouteSummaryPayload, true);
+  view.RefreshRoute();
+  ASSERT_TRUE(view.Route().Loaded());
+  LayoutLayerModel layers = LayoutLayersFor(view);
+  LayoutView canvas(view, layers);
+  canvas.show();
+  QApplication::processEvents();
+  canvas.Refresh();
+  QApplication::processEvents();
+  const double fitted = canvas.View()->transform().m11();
+  EXPECT_FALSE(canvas.CanGoBack());
+  EXPECT_FALSE(canvas.CanGoForward());
+  canvas.ZoomToBox(QRectF(0, -5000, 2500, 2500));
+  const double zoomed = canvas.View()->transform().m11();
+  EXPECT_GT(zoomed, fitted);
+  EXPECT_TRUE(canvas.CanGoBack());
+  EXPECT_FALSE(canvas.CanGoForward());
+  canvas.GoBack();
+  EXPECT_DOUBLE_EQ(canvas.View()->transform().m11(), fitted);
+  EXPECT_FALSE(canvas.CanGoBack());
+  EXPECT_TRUE(canvas.CanGoForward());
+  canvas.GoForward();
+  EXPECT_DOUBLE_EQ(canvas.View()->transform().m11(), zoomed);
+}
+
+// U6b: the minimap shows the visible viewport as a rect
+// inside the die: after zooming to a quarter of the die,
+// the rect is smaller than the scene and covers the zoomed
+// box's center.
+TEST(LayoutView, MinimapShowsViewportRect) {
+  OutlineTestApp();
+  CommandRegistry registry;
+  CommandContext context;
+  SessionView view(registry, context);
+  RegisterRouteSummaryCommand(registry, kRouteSummaryPayload, true);
+  view.RefreshRoute();
+  ASSERT_TRUE(view.Route().Loaded());
+  LayoutLayerModel layers = LayoutLayersFor(view);
+  LayoutView canvas(view, layers);
+  canvas.show();
+  QApplication::processEvents();
+  canvas.Refresh();
+  QApplication::processEvents();
+  canvas.ZoomToBox(QRectF(0, -5000, 2500, 2500));
+  const QRectF viewport = canvas.MinimapViewportRect();
+  const QRectF scene = canvas.Scene()->sceneRect();
+  EXPECT_FALSE(viewport.isNull());
+  EXPECT_TRUE(viewport.contains(QPointF(1250, -3750)));
+  // The zoomed view shows a strict subset of the scene: it
+  // cannot cover the whole scene, and at least one axis is
+  // zoomed in. Which axis depends on the viewport aspect:
+  // fitInView is limited by one side of the square box, so
+  // the other side shows extra context and may exceed the
+  // scene on that axis alone.
+  EXPECT_FALSE(viewport.contains(scene));
+  EXPECT_TRUE(viewport.width() < scene.width() ||
+              viewport.height() < scene.height());
+}
+
+// U6b: moving the mouse over the canvas fires the cursor
+// callback with the DBU position under the cursor.
+TEST(LayoutView, CursorCallbackFiresWithDbuCoords) {
+  OutlineTestApp();
+  CommandRegistry registry;
+  CommandContext context;
+  SessionView view(registry, context);
+  RegisterRouteSummaryCommand(registry, kRouteSummaryPayload, true);
+  view.RefreshRoute();
+  ASSERT_TRUE(view.Route().Loaded());
+  LayoutLayerModel layers = LayoutLayersFor(view);
+  LayoutView canvas(view, layers);
+  canvas.show();
+  QApplication::processEvents();
+  canvas.Refresh();
+  QApplication::processEvents();
+  int seen_x = 0;
+  int seen_y = 0;
+  bool fired = false;
+  canvas.SetCursorCallback([&](int x, int y) {
+    seen_x = x;
+    seen_y = y;
+    fired = true;
+  });
+  auto* viewport = canvas.View()->viewport();
+  // Move over the die center: map it to viewport coordinates
+  // rather than assuming the fit centers it exactly, since
+  // fitInView's scrollbar rounding shifts the center by up
+  // to a viewport pixel. The tolerance is about two viewport
+  // pixels at the fit scale (one pixel of quantization in
+  // each mapping direction).
+  const QPoint center =
+      canvas.View()->mapFromScene(QPointF(2500, -2500));
+  QMouseEvent move(QEvent::MouseMove, QPointF(center), Qt::NoButton,
+                   Qt::NoButton, Qt::NoModifier);
+  QApplication::sendEvent(viewport, &move);
+  EXPECT_TRUE(fired);
+  EXPECT_NEAR(seen_x, 2500, 20);
+  EXPECT_NEAR(seen_y, 2500, 20);
+}
+
+// U6b: a wheel event on the viewport zooms the canvas (U6a
+// installed the handler on the view, where wheel events
+// never arrive, so wheel zoom never worked).
+TEST(LayoutView, WheelZoomOnViewportChangesScale) {
+  OutlineTestApp();
+  CommandRegistry registry;
+  CommandContext context;
+  SessionView view(registry, context);
+  RegisterRouteSummaryCommand(registry, kRouteSummaryPayload, true);
+  view.RefreshRoute();
+  ASSERT_TRUE(view.Route().Loaded());
+  LayoutLayerModel layers = LayoutLayersFor(view);
+  LayoutView canvas(view, layers);
+  canvas.show();
+  QApplication::processEvents();
+  canvas.Refresh();
+  QApplication::processEvents();
+  const double before = canvas.View()->transform().m11();
+  auto* viewport = canvas.View()->viewport();
+  const QPointF center(viewport->rect().center());
+  QWheelEvent wheel(center, center, QPoint(0, 0), QPoint(0, 120),
+                    Qt::NoButton, Qt::NoModifier, Qt::NoScrollPhase,
+                    false);
+  QApplication::sendEvent(viewport, &wheel);
+  // Scrolling up zooms in.
+  EXPECT_GT(canvas.View()->transform().m11(), before);
 }
 
 // U6a: the palette widget shows the demo session's rows,

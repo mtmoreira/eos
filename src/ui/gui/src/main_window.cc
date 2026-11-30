@@ -355,6 +355,16 @@ MainWindow::MainWindow(SessionView& view, QWidget* parent)
   schematic_view_->SetActionCallback([this]() { Refresh(); });
   subwindows_->addTab(schematic_view_, "Schematic");
   physical_view_ = new PhysicalView(view_, subwindows_);
+  // U6b: the layout canvas reports its cursor position for
+  // the status bar; the callback only records it, and
+  // RefreshStatusBar decides whether to show it.
+  physical_view_->Layout()->SetCursorCallback(
+      [this](int x_dbu, int y_dbu) {
+        cursor_x_dbu_ = x_dbu;
+        cursor_y_dbu_ = y_dbu;
+        cursor_known_ = true;
+        RefreshStatusBar();
+      });
   subwindows_->addTab(physical_view_, "Layout");
   // Timing Paths tab: the real paths view (GUI refactor U5):
   // the five closest-to-critical paths, the delay strip and
@@ -926,6 +936,15 @@ void MainWindow::RefreshStatusBar() {
           std::to_string(issues.WarningCount()) + " warnings";
   if (!view_.Timing().Scenes().empty()) {
     text += " | scenario " + view_.Timing().Scenes().front().scene;
+  }
+  // U6b: the layout cursor readout, only while the Layout
+  // tab is active and a cursor position is known.
+  if (cursor_known_ && physical_view_ != nullptr &&
+      subwindows_ != nullptr &&
+      subwindows_->currentIndex() == kLayoutTab) {
+    text += " | cursor " +
+            physical_view_->Layout()->CursorText(cursor_x_dbu_,
+                                                 cursor_y_dbu_);
   }
   status_label_->setText(QString::fromStdString(text));
 }
