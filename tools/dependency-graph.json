@@ -465,14 +465,22 @@
     },
     "gui": {
       "depends_on": [
+        "ledger",
         "registry",
+        "reports",
         "tcl"
       ],
       "layer": "L6",
       "path": "src/ui/gui",
       "via": {
+        "ledger": [
+          "include"
+        ],
         "registry": [
           "cmake-link",
+          "include"
+        ],
+        "reports": [
           "include"
         ],
         "tcl": [

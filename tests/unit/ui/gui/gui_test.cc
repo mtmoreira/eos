@@ -27,6 +27,8 @@
 #include "eos/ui/signoff.h"
 #include "eos/ui/timing.h"
 #include "eos/analysis/timing.h"
+#include "eos/session/ledger.h"
+#include "eos/session/reports.h"
 #include "gtest/gtest.h"
 
 #ifdef EOS_UI_GUI_HAVE_QT6
@@ -66,6 +68,7 @@
 #include "issues_view.h"
 #include "panel_text.h"
 #include "physical_view.h"
+#include "reports_view.h"
 #include "layer_palette_view.h"
 #include "layout_view.h"
 #include "schematic_view.h"
@@ -134,6 +137,7 @@ using eos::ui::IssueListModel;
 using eos::ui::IssueSource;
 using eos::ui::IssuesModel;
 using eos::ui::IssuesView;
+using eos::ui::ReportsView;
 using eos::ui::ListedIssue;
 using eos::ui::LiveStatsModel;
 using eos::ui::MappedSynthModel;
@@ -10169,8 +10173,11 @@ struct TimingPathsFixture {
           return CommandResult::Ok(payload);
         });
     EXPECT_TRUE(status.ok());
-    // The Extraction and ECO sections stay in this tab: load
-    // their records too, so the sections render.
+    // The ECO section stays in this tab: load its record
+    // too, so the section renders. The Extraction section
+    // moved to the Reports tab in U8; its record is still
+    // loaded here because the same session view feeds the
+    // Reports tab's Extraction entry.
     RegisterExtractSummaryCommand(registry, kExtractSummaryPayload,
                                   true);
     auto eco_status = registry.Register(
@@ -10270,22 +10277,170 @@ TEST(TimingPathsView, EndpointButtonPublishesPinSelection) {
   EXPECT_EQ(fixture.view.Selection().Current().target, "d");
 }
 
-TEST(TimingPathsView, ExtractEcoSectionsStayInTab) {
+TEST(TimingPathsView, EcoSectionStaysInTab) {
   TimingPathsFixture fixture;
   MainWindow window(fixture.view);
   window.Refresh();
   TimingPathsView* paths = TimingPathsOf(window);
   ASSERT_NE(paths, nullptr);
-  // The transitional sections render below the table, with
-  // the recorded extract counts and the closure verdict.
-  EXPECT_NE(paths->ExtractEcoText().find("Extraction (post-route):"),
+  // U8: the Extraction section moved to the Reports tab;
+  // the ECO section stays below the table, with the
+  // closure verdict.
+  EXPECT_EQ(paths->EcoText().find("Extraction (post-route):"),
             std::string::npos);
-  EXPECT_NE(paths->ExtractEcoText().find("nets 185"),
+  EXPECT_EQ(paths->EcoText().find("nets 185"), std::string::npos);
+  EXPECT_NE(paths->EcoText().find("ECO (timing closure):"),
             std::string::npos);
-  EXPECT_NE(paths->ExtractEcoText().find("ECO (timing closure):"),
+  EXPECT_NE(paths->EcoText().find("closed, iterations 1 of 5"),
             std::string::npos);
-  EXPECT_NE(paths->ExtractEcoText().find("closed, iterations 1 of 5"),
+}
+
+// U8: the Reports subwindow replaces the transitional
+// Results and Opt log hosts with the report browser: the
+// Synthesis results, the Opt log, and the Extraction
+// section as report entries, the on-demand report commands,
+// and the report registry's bindings.
+TEST(ReportsView, ModelEntriesMatchPanelsEraRenderings) {
+  OutlineTestApp();
+  CommandRegistry registry;
+  RegisterStatsCommand(registry, kStatsPayload, true);
+  RegisterSummaryCommand(registry, kSummaryPayload, true);
+  RegisterExtractSummaryCommand(registry, kExtractSummaryPayload,
+                                true);
+  CommandContext context;
+  FillPanelsContext(context);
+  SessionView view(registry, context);
+  view.RefreshPanels();
+  view.RefreshExtract();
+  ReportsView reports(view);
+  // Three model entries, then the five on-demand report
+  // commands, then the registry bindings (none here).
+  ASSERT_EQ(reports.EntryCount(), 8);
+  EXPECT_EQ(reports.EntryTitle(0), "Synthesis");
+  EXPECT_EQ(reports.EntryTitle(1), "Opt log");
+  EXPECT_EQ(reports.EntryTitle(2), "Extraction");
+  // The entry text is the same Render*Text output the
+  // PanelsView era showed for the same session state.
+  EXPECT_EQ(reports.EntryText(0), RenderResultsText(view.Panels()));
+  EXPECT_EQ(reports.EntryText(1), RenderOptLogText(view.Panels()));
+  EXPECT_EQ(reports.EntryText(2), RenderExtractText(view.Extract()));
+  EXPECT_FALSE(reports.EntryText(0).empty());
+  EXPECT_FALSE(reports.EntryText(1).empty());
+  EXPECT_FALSE(reports.EntryText(2).empty());
+  // The on-demand entries start un-run.
+  EXPECT_EQ(reports.EntryTitle(3), "report_clock");
+  EXPECT_EQ(reports.EntryTitle(4), "report_constraint");
+  EXPECT_EQ(reports.EntryTitle(5), "report_analysis_coverage");
+  EXPECT_EQ(reports.EntryTitle(6), "report_qor");
+  EXPECT_EQ(reports.EntryTitle(7), "report_bottleneck");
+  EXPECT_NE(reports.EntryText(3).find("not run yet"),
             std::string::npos);
+  reports.SelectRow(0);
+  EXPECT_EQ(reports.SelectedText(), RenderResultsText(view.Panels()));
+}
+
+TEST(ReportsView, OnDemandRunRendersPayloadInFull) {
+  OutlineTestApp();
+  CommandRegistry registry;
+  const std::string clock_payload =
+      "clock clk period=10.0ns skew=0.12ns\n";
+  auto clock_status = registry.Register(
+      "report_clock", "report_clock",
+      [clock_payload](CommandContext&,
+                      const std::vector<std::string>&) {
+        return CommandResult::Ok(clock_payload);
+      });
+  EXPECT_TRUE(clock_status.ok());
+  auto qor_status = registry.Register(
+      "report_qor", "report_qor",
+      [](CommandContext&, const std::vector<std::string>&) {
+        return CommandResult::Fail(
+            eos::ui::Diag::kInvalidConfiguration,
+            "no timing: run_timing first");
+      });
+  EXPECT_TRUE(qor_status.ok());
+  CommandContext context;
+  SessionView view(registry, context);
+  ReportsView reports(view);
+  ASSERT_EQ(reports.EntryCount(), 8);
+  reports.SelectRow(3);
+  EXPECT_NE(reports.SelectedText().find("not run yet"),
+            std::string::npos);
+  reports.RunSelected();
+  EXPECT_EQ(reports.SelectedText(), clock_payload);
+  // The run result survives a refresh, and the selection
+  // survives it too.
+  reports.Refresh();
+  EXPECT_EQ(reports.SelectedRow(), 3);
+  EXPECT_EQ(reports.SelectedText(), clock_payload);
+  // A failing dispatch renders its failure honestly,
+  // instead of an empty entry.
+  reports.SelectRow(6);
+  reports.RunSelected();
+  EXPECT_NE(reports.SelectedText().find("report failed"),
+            std::string::npos);
+  EXPECT_NE(reports.SelectedText().find("no timing: run_timing first"),
+            std::string::npos);
+  // A command that is not an on-demand entry is a no-op.
+  reports.RunReport("report_timing");
+  EXPECT_EQ(reports.EntryCount(), 8);
+}
+
+TEST(ReportsView, BindingRendersCurrentThenStale) {
+  OutlineTestApp();
+  CommandRegistry registry;
+  CommandContext context;
+  context.project.design.emplace("top");
+  context.project.scenarios.Create("func_tt", "func", "tt_025c",
+                                   eos::db::ParasiticsLevel::kEstimate);
+  const auto id = context.reports.RegisterReport(
+      context.project, "timing", eos::session::ProofStatus::kPass,
+      "NLDM", "build-42");
+  ASSERT_TRUE(id.ok());
+  SessionView view(registry, context);
+  ReportsView reports(view);
+  ASSERT_EQ(reports.EntryCount(), 9);
+  EXPECT_EQ(reports.EntryTitle(8), "timing");
+  EXPECT_NE(reports.EntryText(8).find("current"),
+            std::string::npos);
+  EXPECT_EQ(reports.EntryText(8).find("STALE"), std::string::npos);
+  // One committed transaction bumps the ledger revision, so
+  // the binding's inputs changed since it was registered:
+  // the entry now renders its stale status.
+  eos::session::TransactionSpec spec;
+  spec.input_revision = context.project.ledger.current_revision();
+  spec.label = "step";
+  spec.tool_build = "eos-test";
+  context.project.ledger.BeginTransaction(spec);
+  context.project.ledger.CommitPending(eos::session::ProofStatus::kPass);
+  reports.Refresh();
+  EXPECT_NE(reports.EntryText(8).find("STALE"),
+            std::string::npos);
+  EXPECT_NE(reports.EntryText(8).find("bound revision:"),
+            std::string::npos);
+}
+
+TEST(ReportsView, MainWindowWiringShowsReportsTab) {
+  OutlineTestApp();
+  CommandRegistry registry;
+  RegisterStatsCommand(registry, kStatsPayload, true);
+  RegisterSummaryCommand(registry, kSummaryPayload, true);
+  RegisterExtractSummaryCommand(registry, kExtractSummaryPayload,
+                                true);
+  CommandContext context;
+  FillPanelsContext(context);
+  SessionView view(registry, context);
+  view.RefreshPanels();
+  view.RefreshExtract();
+  MainWindow window(view);
+  window.Refresh();
+  ReportsView* reports = window.Reports();
+  ASSERT_NE(reports, nullptr);
+  ASSERT_EQ(reports->EntryCount(), 8);
+  EXPECT_EQ(reports->EntryTitle(0), "Synthesis");
+  EXPECT_EQ(reports->EntryText(0), RenderResultsText(view.Panels()));
+  EXPECT_EQ(reports->EntryTitle(2), "Extraction");
+  EXPECT_EQ(reports->EntryText(2), RenderExtractText(view.Extract()));
 }
 
 #endif  // EOS_GUI_HAVE_QT6

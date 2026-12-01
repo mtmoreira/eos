@@ -210,13 +210,14 @@ TimingPathsView::TimingPathsView(SessionView& view, QWidget* parent)
           [this]() { LocateEndpoint(); });
   connect(locate_startpoint_, &QPushButton::clicked,
           [this]() { LocateStartpoint(); });
-  // The Extraction and ECO sections stay in this tab
-  // transitionally until U8/U10 move them: the same text the
+  // The ECO section stays in this tab until U10 moves it
+  // to the Analysis window; the Extraction section moved
+  // to the Reports tab in U8. The same text the
   // transitional host rendered.
-  extract_eco_ = new QPlainTextEdit(this);
-  extract_eco_->setObjectName("timing_paths_extract_eco");
-  extract_eco_->setReadOnly(true);
-  layout->addWidget(extract_eco_, 1);
+  eco_ = new QPlainTextEdit(this);
+  eco_->setObjectName("timing_paths_eco");
+  eco_->setReadOnly(true);
+  layout->addWidget(eco_, 1);
 }
 
 std::vector<const TimingPath*> TimingPathsView::WorstPaths() const {
@@ -273,9 +274,7 @@ void TimingPathsView::Refresh() {
   } else {
     table_->clearSelection();
   }
-  extract_eco_->setPlainText(QString::fromStdString(
-      RenderExtractText(view_.Extract()) +
-      RenderEcoText(view_.Eco())));
+  eco_->setPlainText(QString::fromStdString(RenderEcoText(view_.Eco())));
   refreshing_ = false;
   RefreshDetail();
 }
@@ -419,8 +418,8 @@ std::string TimingPathsView::GaugeText() const {
   return gauge_->Text();
 }
 
-std::string TimingPathsView::ExtractEcoText() const {
-  return extract_eco_->toPlainText().toStdString();
+std::string TimingPathsView::EcoText() const {
+  return eco_->toPlainText().toStdString();
 }
 
 }  // namespace eos::ui

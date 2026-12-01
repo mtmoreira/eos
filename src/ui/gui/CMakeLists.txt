@@ -40,6 +40,7 @@ if(Qt6_FOUND)
     src/main_window.cc
     src/code_editor_view.cc
     src/issues_view.cc
+    src/reports_view.cc
     src/timing_paths_view.cc
     src/find_dialog.cc
     src/hierarchy_browser.cc
