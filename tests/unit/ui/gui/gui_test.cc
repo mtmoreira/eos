@@ -109,6 +109,7 @@ using eos::ui::FloorplanModel;
 using eos::ui::FloorplanRect;
 using eos::ui::GdsModel;
 using eos::ui::LayerPaletteView;
+using eos::ui::LayoutCongestionBin;
 using eos::ui::LayoutGdsRowName;
 using eos::ui::LayoutLayerModel;
 using eos::ui::LayoutLayerRow;
@@ -294,6 +295,23 @@ const char kSignoffBothIntreePayload[] =
     "bbox=100,200,300,400\n"
     "lvs_mismatch kind=short net=n_a other_net=n_b layer=em2 "
     "bbox=500,600,500,700\n";
+// U6c: an antenna family with one located violation, so the
+// antenna slot renders its marker instead of its empty state.
+// (The in-tree DRC never emits an antenna family; this
+// payload is hand-built to exercise the rule.)
+const char kSignoffAntennaPayload[] =
+    "signoff drc=fail lvs=pass antenna=fail stale=0 "
+    "drc_source=intree drc_categories=1 drc_violations=1 "
+    "antenna_net_violations=1 antenna_pin_violations=0 "
+    "pv_report=docs/gcd-pv-results.md lvs_report=docs/gcd-lvs-magic.md "
+    "fingerprint=0123456789abcdef\n"
+    "drc family=antenna categories=1 violations=1\n"
+    "drc_violation check=antenna layer=em1 net=clk "
+    "detail=ratio=5 bbox=100,100,200,200\n"
+    "lvs path=klayout classes_compared=1 classes_equivalent=1 "
+    "verdict=pass\n"
+    "lvs path=magic classes_compared=1 classes_equivalent=1 "
+    "fingers_extracted=1 fingers_reference=1 verdict=pass\n";
 
 void RegisterSignoffCommand(CommandRegistry& registry,
                             const std::string& payload, bool ok,
@@ -8790,6 +8808,278 @@ TEST(LayoutView, WheelZoomOnViewportChangesScale) {
   QApplication::sendEvent(viewport, &wheel);
   // Scrolling up zooms in.
   EXPECT_GT(canvas.View()->transform().m11(), before);
+}
+
+// U6c: the congestion overlay bins are one per routing layer
+// from the route model, with the measured demand against
+// capacity. (The route model carries per-layer sums only;
+// there is no per-gcell congestion in EOS.)
+TEST(LayoutView, CongestionBinsEqualRouteLayers) {
+  OutlineTestApp();
+  CommandRegistry registry;
+  CommandContext context;
+  SessionView view(registry, context);
+  RegisterRouteSummaryCommand(registry, kRouteSummaryPayload, true);
+  view.RefreshRoute();
+  ASSERT_TRUE(view.Route().Loaded());
+  LayoutLayerModel layers = LayoutLayersFor(view);
+  LayoutView canvas(view, layers);
+  const std::vector<LayoutCongestionBin> bins = canvas.CongestionBins();
+  ASSERT_EQ(bins.size(), 2u);
+  EXPECT_EQ(bins[0].layer, "em1");
+  EXPECT_EQ(bins[0].capacity, 100);
+  EXPECT_EQ(bins[0].usage, 40);
+  EXPECT_EQ(bins[0].overflow, 0);
+  EXPECT_DOUBLE_EQ(bins[0].ratio, 0.4);
+  EXPECT_EQ(bins[1].layer, "em2");
+  EXPECT_EQ(bins[1].capacity, 100);
+  EXPECT_EQ(bins[1].usage, 30);
+  EXPECT_EQ(bins[1].overflow, 0);
+  EXPECT_DOUBLE_EQ(bins[1].ratio, 0.3);
+  // No route model, no bins.
+  CommandRegistry empty_registry;
+  CommandContext empty_context;
+  SessionView empty_view(empty_registry, empty_context);
+  LayoutLayerModel empty_layers = LayoutLayersFor(empty_view);
+  LayoutView empty_canvas(empty_view, empty_layers);
+  EXPECT_TRUE(empty_canvas.CongestionBins().empty());
+}
+
+// U6c: selecting a congestion layer tints the die with that
+// layer's utilization and the legend carries its numbers; an
+// unknown layer is rejected and Off clears the tint.
+TEST(LayoutView, CongestionSelectorTintsSelectedLayer) {
+  OutlineTestApp();
+  CommandRegistry registry;
+  CommandContext context;
+  SessionView view(registry, context);
+  RegisterRouteSummaryCommand(registry, kRouteSummaryPayload, true);
+  view.RefreshRoute();
+  ASSERT_TRUE(view.Route().Loaded());
+  LayoutLayerModel layers = LayoutLayersFor(view);
+  LayoutView canvas(view, layers);
+  canvas.Refresh();
+  auto tint_count = [&canvas]() {
+    std::size_t count = 0;
+    for (const QGraphicsItem* item : canvas.Scene()->items()) {
+      if (item->data(Qt::UserRole).toString() == "congestion-tint") {
+        ++count;
+      }
+    }
+    return count;
+  };
+  EXPECT_EQ(canvas.CongestionLayer(), "");
+  EXPECT_EQ(canvas.CongestionLegendText(),
+            "Congestion: off (select a layer to tint the die by "
+            "utilization)");
+  EXPECT_EQ(tint_count(), 0u);
+  ASSERT_TRUE(canvas.SetCongestionLayer("em1"));
+  EXPECT_EQ(canvas.CongestionLayer(), "em1");
+  EXPECT_EQ(canvas.CongestionLegendText(),
+            "Congestion em1: 40/100 (40.0%), overflow 0");
+  EXPECT_EQ(tint_count(), 1u);
+  EXPECT_FALSE(canvas.SetCongestionLayer("em9"));
+  EXPECT_EQ(canvas.CongestionLayer(), "em1");
+  EXPECT_EQ(tint_count(), 1u);
+  ASSERT_TRUE(canvas.SetCongestionLayer(""));
+  EXPECT_EQ(canvas.CongestionLayer(), "");
+  EXPECT_EQ(tint_count(), 0u);
+}
+
+// U6c: the marker overlay draws one marker per located DRC
+// violation, gated on its family's Verification row.
+// NOTE: the DRC and LVS markers are judged on their separate
+// intree fixtures, not one combined payload: the signoff
+// parser's header guard caps at 15 keys while the producer
+// emits 16 whenever lvs_source=intree, so a both-intree
+// payload does not parse (pre-existing defect, see the U6c
+// build notes; the one-line fix is a separate unit).
+TEST(LayoutView, MarkersShowLocatedDrcViolations) {
+  OutlineTestApp();
+  CommandRegistry registry;
+  CommandContext context;
+  SessionView view(registry, context);
+  RegisterRouteSummaryCommand(registry, kRouteSummaryPayload, true);
+  view.RefreshRoute();
+  RegisterSignoffCommand(registry, kSignoffIntreePayload, true);
+  view.RefreshSignoff();
+  ASSERT_TRUE(view.Signoff().Loaded());
+  ASSERT_EQ(view.Signoff().DrcViolationList().size(), 1u);
+  LayoutLayerModel layers = LayoutLayersFor(view);
+  LayoutView canvas(view, layers);
+  canvas.Refresh();
+  EXPECT_EQ(canvas.MarkerItemCount(), 1u);
+  EXPECT_EQ(canvas.MarkerItemCount(),
+            view.Signoff().DrcViolationList().size() +
+                view.Signoff().LvsMismatchList().size());
+  layers.SetVisible("Verification", "metal1.width", false);
+  canvas.Refresh();
+  EXPECT_EQ(canvas.MarkerItemCount(), 0u);
+  layers.AllVisible();
+  canvas.Refresh();
+  EXPECT_EQ(canvas.MarkerItemCount(), 1u);
+}
+
+// U6c: the marker overlay draws one marker per located LVS
+// mismatch, gated on the "lvs" Verification row.
+TEST(LayoutView, MarkersShowLocatedLvsMismatches) {
+  OutlineTestApp();
+  CommandRegistry registry;
+  CommandContext context;
+  SessionView view(registry, context);
+  RegisterRouteSummaryCommand(registry, kRouteSummaryPayload, true);
+  view.RefreshRoute();
+  RegisterSignoffCommand(registry, kSignoffLvsIntreePayload, true);
+  view.RefreshSignoff();
+  ASSERT_TRUE(view.Signoff().Loaded());
+  ASSERT_EQ(view.Signoff().LvsMismatchList().size(), 2u);
+  LayoutLayerModel layers = LayoutLayersFor(view);
+  LayoutView canvas(view, layers);
+  canvas.Refresh();
+  EXPECT_EQ(canvas.MarkerItemCount(), 2u);
+  EXPECT_EQ(canvas.MarkerItemCount(),
+            view.Signoff().DrcViolationList().size() +
+                view.Signoff().LvsMismatchList().size());
+  layers.SetVisible("Verification", "lvs", false);
+  canvas.Refresh();
+  EXPECT_EQ(canvas.MarkerItemCount(), 0u);
+  layers.AllVisible();
+  canvas.Refresh();
+  EXPECT_EQ(canvas.MarkerItemCount(), 2u);
+}
+
+// U6c: clicking a marker publishes the mismatch's region
+// selection with its exact bbox (driven through the
+// viewport, like the cursor test).
+TEST(LayoutView, MarkerClickPublishesRegion) {
+  OutlineTestApp();
+  CommandRegistry registry;
+  CommandContext context;
+  SessionView view(registry, context);
+  RegisterRouteSummaryCommand(registry, kRouteSummaryPayload, true);
+  view.RefreshRoute();
+  RegisterSignoffCommand(registry, kSignoffLvsIntreePayload, true);
+  view.RefreshSignoff();
+  ASSERT_TRUE(view.Signoff().Loaded());
+  LayoutLayerModel layers = LayoutLayersFor(view);
+  LayoutView canvas(view, layers);
+  canvas.show();
+  QApplication::processEvents();
+  canvas.Refresh();
+  QApplication::processEvents();
+  auto* viewport = canvas.View()->viewport();
+  // The open mismatch bbox is 100,200,300,400 DBU; its
+  // center maps to the scene point (200,-300).
+  const QPoint at =
+      canvas.View()->mapFromScene(QPointF(200, -300));
+  QMouseEvent press(QEvent::MouseButtonPress, QPointF(at),
+                   Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
+  QApplication::sendEvent(viewport, &press);
+  QMouseEvent release(QEvent::MouseButtonRelease, QPointF(at),
+                     Qt::LeftButton, Qt::NoButton, Qt::NoModifier);
+  QApplication::sendEvent(viewport, &release);
+  const Selection& selection = view.Selection().Current();
+  EXPECT_EQ(selection.kind, Selection::Kind::kIssueRegion);
+  EXPECT_EQ(selection.x1, 100);
+  EXPECT_EQ(selection.y1, 200);
+  EXPECT_EQ(selection.x2, 300);
+  EXPECT_EQ(selection.y2, 400);
+}
+
+// U6c: density, IR drop, and antenna render their honest
+// empty states when their data does not exist (the report
+// source fixture carries no antenna family).
+TEST(LayoutView, DensityIrAndAntennaEmptyStates) {
+  OutlineTestApp();
+  CommandRegistry registry;
+  CommandContext context;
+  SessionView view(registry, context);
+  RegisterSignoffCommand(registry, kSignoffPayload, true);
+  view.RefreshSignoff();
+  ASSERT_TRUE(view.Signoff().Loaded());
+  LayoutLayerModel layers = LayoutLayersFor(view);
+  LayoutView canvas(view, layers);
+  EXPECT_EQ(canvas.DensityText(),
+            "Density: no window-density data (EOS computes no "
+            "window density)");
+  EXPECT_EQ(canvas.IrText(),
+            "IR drop: no rail-analysis engine (no IR data)");
+  EXPECT_EQ(canvas.AntennaText(),
+            "Antenna: no antenna family in the signoff payload");
+  EXPECT_EQ(canvas.MarkerItemCount(), 0u);
+}
+
+// U6c: an antenna family in the signoff payload renders its
+// located violation as an antenna marker instead of the
+// empty state.
+TEST(LayoutView, AntennaFamilyRendersMarkers) {
+  OutlineTestApp();
+  CommandRegistry registry;
+  CommandContext context;
+  SessionView view(registry, context);
+  RegisterRouteSummaryCommand(registry, kRouteSummaryPayload, true);
+  view.RefreshRoute();
+  RegisterSignoffCommand(registry, kSignoffAntennaPayload, true);
+  view.RefreshSignoff();
+  ASSERT_TRUE(view.Signoff().Loaded());
+  LayoutLayerModel layers = LayoutLayersFor(view);
+  LayoutView canvas(view, layers);
+  canvas.Refresh();
+  EXPECT_EQ(canvas.AntennaText(),
+            "Antenna: 1 violation(s), 1 located marker(s)");
+  EXPECT_EQ(canvas.MarkerItemCount(), 1u);
+  std::size_t antenna_markers = 0;
+  for (const QGraphicsItem* item : canvas.Scene()->items()) {
+    if (item->data(Qt::UserRole).toString() == "antenna-marker") {
+      ++antenna_markers;
+    }
+  }
+  // One rect plus two cross lines carry the kind.
+  EXPECT_EQ(antenna_markers, 3u);
+}
+
+// U6c: the compare panel's mode label, loaded-databases
+// strip, and ECO diff empty state, on a loaded session and
+// on an empty one.
+TEST(LayoutView, ModeDatabasesAndEcoDiff) {
+  OutlineTestApp();
+  CommandRegistry registry;
+  CommandContext context;
+  SessionView view(registry, context);
+  RegisterRouteSummaryCommand(registry, kRouteSummaryPayload, true);
+  view.RefreshRoute();
+  RegisterGdsSummaryCommand(registry, kGdsSummaryPayload, true,
+                            nullptr);
+  context.gds.written = true;
+  context.gds.path = "clk_top.gds";
+  context.gds.size_bytes = 4321;
+  view.RefreshGds();
+  RegisterExtractSummaryCommand(registry, kExtractSummaryPayload,
+                                true);
+  view.RefreshExtract();
+  ASSERT_TRUE(view.Route().Loaded());
+  ASSERT_TRUE(view.Gds().Loaded());
+  ASSERT_TRUE(view.Extract().Loaded());
+  LayoutLayerModel layers = LayoutLayersFor(view);
+  LayoutView canvas(view, layers);
+  EXPECT_EQ(canvas.ModeText(), "Mode: read-only");
+  EXPECT_EQ(canvas.DatabasesText(),
+            "Databases: DEF loaded | GDS clk_top.gds | SPEF "
+            "clk_top.spef | Liberty tt");
+  EXPECT_EQ(canvas.EcoDiffText(),
+            "ECO diff: no comparison loaded (geometric diff "
+            "needs two live databases; restore replaces the "
+            "single live DB)");
+  CommandRegistry empty_registry;
+  CommandContext empty_context;
+  SessionView empty_view(empty_registry, empty_context);
+  LayoutLayerModel empty_layers = LayoutLayersFor(empty_view);
+  LayoutView empty_canvas(empty_view, empty_layers);
+  EXPECT_EQ(empty_canvas.ModeText(), "Mode: read-only");
+  EXPECT_EQ(empty_canvas.DatabasesText(),
+            "Databases: DEF not loaded | GDS not exported | SPEF "
+            "not written | Liberty none");
+  EXPECT_EQ(empty_canvas.EcoDiffText(), canvas.EcoDiffText());
 }
 
 // U6a: the palette widget shows the demo session's rows,

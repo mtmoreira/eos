@@ -203,6 +203,45 @@ LayoutView::LayoutView(SessionView& view, LayoutLayerModel& layers,
             if (!name.empty()) ApplyBookmark(name);
           });
   layout->addWidget(bookmark_row);
+  // U6c overlays row: the congestion layer selector and its
+  // legend. The selector lists Off plus one entry per routing
+  // layer; the legend carries the selected layer's measured
+  // numbers (RefreshOverlayLabels keeps it current).
+  auto* overlays_row = new QWidget(this);
+  auto* overlays_layout = new QHBoxLayout(overlays_row);
+  overlays_layout->setContentsMargins(0, 0, 0, 0);
+  overlays_layout->addWidget(new QLabel("Congestion:", overlays_row));
+  congestion_selector_ = new QComboBox(overlays_row);
+  congestion_selector_->addItem("Off");
+  overlays_layout->addWidget(congestion_selector_);
+  congestion_legend_ = new QLabel(overlays_row);
+  congestion_legend_->setText(
+      QString::fromStdString(CongestionLegendText()));
+  overlays_layout->addWidget(congestion_legend_, 1);
+  connect(congestion_selector_,
+          QOverload<int>::of(&QComboBox::currentIndexChanged),
+          [this]() {
+            const std::string name =
+                congestion_selector_->currentText().toStdString();
+            SetCongestionLayer(name == "Off" ? "" : name);
+          });
+  layout->addWidget(overlays_row);
+  // U6c overlay slots row: density, IR drop, and antenna are
+  // honest empty states unless their data exists (antenna
+  // only when the signoff payload carries an antenna family).
+  auto* slots_row = new QWidget(this);
+  auto* slots_layout = new QHBoxLayout(slots_row);
+  slots_layout->setContentsMargins(0, 0, 0, 0);
+  density_label_ = new QLabel(slots_row);
+  density_label_->setText(QString::fromStdString(DensityText()));
+  slots_layout->addWidget(density_label_, 1);
+  ir_label_ = new QLabel(slots_row);
+  ir_label_->setText(QString::fromStdString(IrText()));
+  slots_layout->addWidget(ir_label_, 1);
+  antenna_label_ = new QLabel(slots_row);
+  antenna_label_->setText(QString::fromStdString(AntennaText()));
+  slots_layout->addWidget(antenna_label_, 1);
+  layout->addWidget(slots_row);
   scene_ = new QGraphicsScene(this);
   view_widget_ = new QGraphicsView(scene_, this);
   // The canvas needs a usable size even when the view is
@@ -245,6 +284,25 @@ LayoutView::LayoutView(SessionView& view, LayoutLayerModel& layers,
             }
           });
   RefreshProbeList();
+  // U6c compare panel: the mode label (the canvas is always
+  // a read-only viewer; "working copy" when a checkpoint
+  // exists to return to), the loaded-databases strip, and
+  // the ECO diff empty state (a geometric diff needs two
+  // live databases; restore replaces the single live DB).
+  auto* compare = new QWidget(this);
+  auto* compare_layout = new QVBoxLayout(compare);
+  compare_layout->setContentsMargins(0, 0, 0, 0);
+  mode_label_ = new QLabel(compare);
+  mode_label_->setText(QString::fromStdString(ModeText()));
+  compare_layout->addWidget(mode_label_);
+  databases_label_ = new QLabel(compare);
+  databases_label_->setText(QString::fromStdString(DatabasesText()));
+  compare_layout->addWidget(databases_label_);
+  eco_diff_label_ = new QLabel(compare);
+  eco_diff_label_->setText(QString::fromStdString(EcoDiffText()));
+  eco_diff_label_->setWordWrap(true);
+  compare_layout->addWidget(eco_diff_label_);
+  layout->addWidget(compare);
   // Minimap: a small overview over the canvas, bottom-right.
   minimap_scene_ = new QGraphicsScene(this);
   minimap_ = new QGraphicsView(minimap_scene_, view_widget_);
@@ -257,9 +315,11 @@ LayoutView::LayoutView(SessionView& view, LayoutLayerModel& layers,
 }
 
 void LayoutView::Refresh() {
+  RefreshCongestionSelector();
   RebuildScene();
   FitView();
   ApplySharedSelection();
+  RefreshOverlayLabels();
 }
 
 void LayoutView::FitView() {
@@ -539,6 +599,8 @@ void LayoutView::RebuildScene() {
   } else if (route.Loaded()) {
     DrawRouted();
   }
+  DrawCongestionTint();
+  DrawMarkers();
   DrawRulers();
   DrawFlightLines();
   if (gds.Loaded() && source_ == Source::kGds && gds.HasBoundingBox()) {
@@ -777,6 +839,123 @@ void LayoutView::DrawGds() {
   }
 }
 
+void LayoutView::DrawMarkers() {
+  const SignoffModel& signoff = view_.Signoff();
+  if (!signoff.Loaded()) return;
+  // Markers are bright and always findable: a cosmetic
+  // 2-pixel outline plus an X through the box, drawn after
+  // the geometry so they sit on top of everything. The
+  // palette's Verification rows gate them (one row per DRC
+  // family, one "lvs" row), so hiding a row hides its
+  // markers. Antenna-family violations draw as their own
+  // kind in orange; the rest of the DRC violations draw red.
+  auto draw_marker = [this](const std::array<int, 4>& bbox,
+                           const QColor& color, const std::string& kind,
+                           const std::string& net,
+                           const std::string& target, int index,
+                           const std::string& tooltip) {
+    const QRectF rect = ToScene(bbox);
+    QPen pen(color, 2);
+    pen.setCosmetic(true);
+    auto* item = scene_->addRect(rect, pen);
+    item->setBrush(Qt::NoBrush);
+    item->setToolTip(QString::fromStdString(tooltip));
+    item->setData(kKindRole, QString::fromStdString(kind));
+    item->setData(kNetRole, QString::fromStdString(net));
+    item->setData(kTargetRole, QString::fromStdString(target));
+    item->setData(kIndexRole, index);
+    auto* cross = scene_->addLine(
+        QLineF(rect.topLeft(), rect.bottomRight()), pen);
+    cross->setData(kKindRole, QString::fromStdString(kind));
+    cross->setData(kNetRole, QString::fromStdString(net));
+    cross->setData(kTargetRole, QString::fromStdString(target));
+    cross->setData(kIndexRole, index);
+    auto* cross2 = scene_->addLine(
+        QLineF(rect.topRight(), rect.bottomLeft()), pen);
+    cross2->setData(kKindRole, QString::fromStdString(kind));
+    cross2->setData(kNetRole, QString::fromStdString(net));
+    cross2->setData(kTargetRole, QString::fromStdString(target));
+    cross2->setData(kIndexRole, index);
+  };
+  const std::vector<SignoffDrcViolation>& violations =
+      signoff.DrcViolationList();
+  for (std::size_t i = 0; i < violations.size(); ++i) {
+    const SignoffDrcViolation& violation = violations[i];
+    if (!RowVisible("Verification", violation.check)) continue;
+    const bool antenna = violation.check == "antenna";
+    const QColor color =
+        antenna ? QColor(255, 165, 0) : QColor(255, 0, 0);
+    draw_marker({violation.x1, violation.y1, violation.x2,
+                 violation.y2},
+                color, antenna ? "antenna-marker" : "drc-marker",
+                violation.net, violation.check, static_cast<int>(i),
+                violation.check + " " + violation.layer + " " +
+                    violation.net + " " + violation.detail);
+  }
+  if (RowVisible("Verification", "lvs")) {
+    const std::vector<SignoffLvsMismatch>& mismatches =
+        signoff.LvsMismatchList();
+    for (std::size_t i = 0; i < mismatches.size(); ++i) {
+      const SignoffLvsMismatch& mismatch = mismatches[i];
+      QColor color(Qt::yellow);
+      if (mismatch.kind == "short") {
+        color = QColor(255, 0, 255);
+      } else if (mismatch.kind == "floating") {
+        color = QColor(0, 255, 255);
+      }
+      std::string tooltip = mismatch.kind + " " + mismatch.net;
+      if (mismatch.kind == "short") {
+        tooltip += " vs " + mismatch.other_net + " " + mismatch.layer;
+      } else if (mismatch.kind == "open") {
+        tooltip += " pin " + mismatch.pin;
+      } else if (mismatch.kind == "floating") {
+        tooltip += " " + mismatch.layer;
+      }
+      draw_marker({mismatch.x1, mismatch.y1, mismatch.x2,
+                   mismatch.y2},
+                  color, "lvs-marker", mismatch.net, mismatch.kind,
+                  static_cast<int>(i), tooltip);
+    }
+  }
+}
+
+void LayoutView::DrawCongestionTint() {
+  if (congestion_layer_.empty()) return;
+  const RouteModel& route = view_.Route();
+  if (!route.Loaded()) return;
+  // Keep the bins in a local: taking a pointer into the
+  // temporary CongestionBins() returns would dangle once
+  // the loop ends.
+  const std::vector<LayoutCongestionBin> bins = CongestionBins();
+  const LayoutCongestionBin* bin = nullptr;
+  for (const LayoutCongestionBin& candidate : bins) {
+    if (candidate.layer == congestion_layer_) {
+      bin = &candidate;
+      break;
+    }
+  }
+  if (bin == nullptr) return;
+  const std::array<int, 4>* die = OverlayDie();
+  if (die == nullptr) return;
+  // The tint is a whole-die wash because the data is
+  // per-layer, not per-gcell: it says how loaded this layer
+  // is across the design, not where. Green below 80%,
+  // amber to 100%, red past it or on any overflow.
+  QColor color(0, 200, 0);
+  if (bin->overflow > 0 || bin->ratio > 1.0) {
+    color = QColor(255, 0, 0);
+  } else if (bin->ratio >= 0.8) {
+    color = QColor(255, 165, 0);
+  }
+  color.setAlpha(64);
+  auto* item = scene_->addRect(ToScene(*die));
+  item->setPen(Qt::NoPen);
+  item->setBrush(QBrush(color));
+  item->setToolTip(QString::fromStdString(CongestionLegendText()));
+  item->setData(kKindRole, "congestion-tint");
+  item->setData(kTargetRole, QString::fromStdString(bin->layer));
+}
+
 void LayoutView::DrawRulers() {
   const RouteModel& route = view_.Route();
   const int die_height =
@@ -959,6 +1138,228 @@ std::string LayoutView::CursorText(int x_dbu, int y_dbu) const {
   return text;
 }
 
+std::vector<LayoutCongestionBin> LayoutView::CongestionBins() const {
+  std::vector<LayoutCongestionBin> bins;
+  const RouteModel& route = view_.Route();
+  if (!route.Loaded()) return bins;
+  for (const RouteLayer& layer : route.Layers()) {
+    LayoutCongestionBin bin;
+    bin.layer = layer.name;
+    bin.capacity = layer.capacity;
+    bin.usage = layer.usage;
+    bin.overflow = layer.overflow;
+    bin.ratio = layer.capacity > 0
+                    ? static_cast<double>(layer.usage) /
+                          static_cast<double>(layer.capacity)
+                    : 0.0;
+    bins.push_back(bin);
+  }
+  return bins;
+}
+
+bool LayoutView::SetCongestionLayer(const std::string& layer) {
+  if (layer.empty()) {
+    if (congestion_layer_.empty()) return true;
+    congestion_layer_.clear();
+    if (congestion_selector_ != nullptr) {
+      const QSignalBlocker block(congestion_selector_);
+      congestion_selector_->setCurrentIndex(0);
+    }
+    RebuildScene();
+    RefreshOverlayLabels();
+    return true;
+  }
+  bool found = false;
+  for (const LayoutCongestionBin& bin : CongestionBins()) {
+    if (bin.layer == layer) {
+      found = true;
+      break;
+    }
+  }
+  if (!found) return false;
+  if (layer == congestion_layer_) return true;
+  congestion_layer_ = layer;
+  if (congestion_selector_ != nullptr) {
+    const QSignalBlocker block(congestion_selector_);
+    const int index = congestion_selector_->findText(
+        QString::fromStdString(layer));
+    if (index >= 0) congestion_selector_->setCurrentIndex(index);
+  }
+  RebuildScene();
+  RefreshOverlayLabels();
+  return true;
+}
+
+std::string LayoutView::CongestionLegendText() const {
+  if (congestion_layer_.empty()) {
+    return "Congestion: off (select a layer to tint the die by "
+           "utilization)";
+  }
+  for (const LayoutCongestionBin& bin : CongestionBins()) {
+    if (bin.layer != congestion_layer_) continue;
+    std::ostringstream out;
+    out << "Congestion " << bin.layer << ": " << bin.usage << "/"
+        << bin.capacity << " (" << std::fixed << std::setprecision(1)
+        << bin.ratio * 100.0 << "%), overflow " << bin.overflow;
+    return out.str();
+  }
+  return "Congestion: off (select a layer to tint the die by "
+         "utilization)";
+}
+
+std::string LayoutView::DensityText() const {
+  return "Density: no window-density data (EOS computes no "
+         "window density)";
+}
+
+std::string LayoutView::IrText() const {
+  return "IR drop: no rail-analysis engine (no IR data)";
+}
+
+std::string LayoutView::AntennaText() const {
+  const SignoffModel& signoff = view_.Signoff();
+  std::size_t family_violations = 0;
+  bool has_family = false;
+  for (const SignoffDrcFamily& family : signoff.DrcFamilies()) {
+    if (family.family != "antenna") continue;
+    has_family = true;
+    family_violations = family.violations;
+    break;
+  }
+  if (!has_family) {
+    return "Antenna: no antenna family in the signoff payload";
+  }
+  std::size_t located = 0;
+  for (const SignoffDrcViolation& violation :
+       signoff.DrcViolationList()) {
+    if (violation.check == "antenna") ++located;
+  }
+  return "Antenna: " + std::to_string(family_violations) +
+         " violation(s), " + std::to_string(located) +
+         " located marker(s)";
+}
+
+std::string LayoutView::ModeText() const {
+  std::string text = "Mode: read-only";
+  const std::string& checkpoint = view_.CheckpointName();
+  if (!checkpoint.empty()) {
+    text += " (working copy, checkpoint: " + checkpoint + ")";
+  }
+  return text;
+}
+
+std::string LayoutView::DatabasesText() const {
+  std::string text = "Databases:";
+  const bool def_loaded = view_.Floorplan().Loaded() ||
+                          view_.Placement().Loaded() ||
+                          view_.Route().Loaded();
+  text += def_loaded ? " DEF loaded" : " DEF not loaded";
+  if (view_.Gds().Loaded()) {
+    text += " | GDS " + view_.Gds().Path();
+  } else {
+    text += " | GDS not exported";
+  }
+  if (view_.Extract().Loaded()) {
+    text += " | SPEF ";
+    text += view_.Extract().SpefPath().empty()
+                ? "loaded"
+                : view_.Extract().SpefPath();
+  } else {
+    text += " | SPEF not written";
+  }
+  if (view_.Route().Loaded()) {
+    text += " | Liberty " + view_.Route().LibertyCorner();
+  } else {
+    text += " | Liberty none";
+  }
+  return text;
+}
+
+std::string LayoutView::EcoDiffText() const {
+  return "ECO diff: no comparison loaded (geometric diff needs "
+         "two live databases; restore replaces the single live "
+         "DB)";
+}
+
+std::size_t LayoutView::MarkerItemCount() const {
+  // One rect per marker; the two cross lines carry the same
+  // kind but are not counted.
+  std::size_t count = 0;
+  if (scene_ == nullptr) return count;
+  for (const QGraphicsItem* item : scene_->items()) {
+    if (dynamic_cast<const QGraphicsRectItem*>(item) == nullptr) {
+      continue;
+    }
+    const std::string kind =
+        item->data(kKindRole).toString().toStdString();
+    if (kind == "drc-marker" || kind == "lvs-marker" ||
+        kind == "antenna-marker") {
+      ++count;
+    }
+  }
+  return count;
+}
+
+const std::array<int, 4>* LayoutView::OverlayDie() const {
+  const RouteModel& route = view_.Route();
+  if (route.Loaded()) return &route.DieArea();
+  const FloorplanModel& floorplan = view_.Floorplan();
+  if (floorplan.Loaded()) return &floorplan.DieArea();
+  const PlacementModel& placement = view_.Placement();
+  if (placement.Loaded()) return &placement.DieArea();
+  return nullptr;
+}
+
+void LayoutView::RefreshCongestionSelector() {
+  if (congestion_selector_ == nullptr) return;
+  const QSignalBlocker block(congestion_selector_);
+  congestion_selector_->clear();
+  congestion_selector_->addItem("Off");
+  for (const LayoutCongestionBin& bin : CongestionBins()) {
+    congestion_selector_->addItem(QString::fromStdString(bin.layer));
+  }
+  if (congestion_layer_.empty()) {
+    congestion_selector_->setCurrentIndex(0);
+    return;
+  }
+  const int index = congestion_selector_->findText(
+      QString::fromStdString(congestion_layer_));
+  if (index < 0) {
+    // The selected layer no longer exists: the overlay
+    // turns off (RebuildScene follows in Refresh).
+    congestion_layer_.clear();
+    congestion_selector_->setCurrentIndex(0);
+    return;
+  }
+  congestion_selector_->setCurrentIndex(index);
+}
+
+void LayoutView::RefreshOverlayLabels() {
+  if (congestion_legend_ != nullptr) {
+    congestion_legend_->setText(
+        QString::fromStdString(CongestionLegendText()));
+  }
+  if (density_label_ != nullptr) {
+    density_label_->setText(QString::fromStdString(DensityText()));
+  }
+  if (ir_label_ != nullptr) {
+    ir_label_->setText(QString::fromStdString(IrText()));
+  }
+  if (antenna_label_ != nullptr) {
+    antenna_label_->setText(QString::fromStdString(AntennaText()));
+  }
+  if (mode_label_ != nullptr) {
+    mode_label_->setText(QString::fromStdString(ModeText()));
+  }
+  if (databases_label_ != nullptr) {
+    databases_label_->setText(
+        QString::fromStdString(DatabasesText()));
+  }
+  if (eco_diff_label_ != nullptr) {
+    eco_diff_label_->setText(QString::fromStdString(EcoDiffText()));
+  }
+}
+
 void LayoutView::SetTrace(const std::string& net, bool record_history) {
   if (net == traced_net_) return;
   traced_net_ = net;
@@ -1057,6 +1458,36 @@ std::vector<LayoutProbeEntry> LayoutView::ProbeAt(const QPointF& dbu) {
                                      segment.layer,
                                  "wire", segment.net, "",
                                  static_cast<int>(i)});
+      }
+    }
+    // U6c: DRC/LVS markers probe like any other object, most
+    // specific first (after wires, before unwired pins).
+    const SignoffModel& signoff = view_.Signoff();
+    if (signoff.Loaded()) {
+      for (std::size_t i = 0; i < signoff.DrcViolationList().size();
+           ++i) {
+        const SignoffDrcViolation& violation =
+            signoff.DrcViolationList()[i];
+        if (p.x() >= violation.x1 && p.x() <= violation.x2 &&
+            p.y() >= violation.y1 && p.y() <= violation.y2) {
+          probe_entries_.push_back(
+              {"drc " + violation.check + " " + violation.net + " " +
+                   violation.detail,
+               "drc-marker", violation.net, violation.check,
+               static_cast<int>(i)});
+        }
+      }
+      for (std::size_t i = 0; i < signoff.LvsMismatchList().size();
+           ++i) {
+        const SignoffLvsMismatch& mismatch =
+            signoff.LvsMismatchList()[i];
+        if (p.x() >= mismatch.x1 && p.x() <= mismatch.x2 &&
+            p.y() >= mismatch.y1 && p.y() <= mismatch.y2) {
+          probe_entries_.push_back(
+              {"lvs " + mismatch.kind + " " + mismatch.net,
+               "lvs-marker", mismatch.net, mismatch.kind,
+               static_cast<int>(i)});
+        }
       }
     }
     for (const RouteUnwiredNet& unwired : route.UnwiredPins()) {
@@ -1512,6 +1943,38 @@ void LayoutView::PublishItemSelection(QGraphicsItem* item) {
         static_cast<int>(std::lround(-bounds.bottom())),
         static_cast<int>(std::lround(bounds.right())),
         static_cast<int>(std::lround(-bounds.top())));
+    SetTrace("", false);
+  } else if (kind == "drc-marker" || kind == "antenna-marker") {
+    // A click on a DRC marker publishes the violation's
+    // region (from the model, so the selection is exact even
+    // where the drawn rect is degenerate) and centers it:
+    // the results-browser loop is click, zoom to marker.
+    const std::vector<SignoffDrcViolation>& violations =
+        view_.Signoff().DrcViolationList();
+    if (index >= 0 &&
+        index < static_cast<int>(violations.size())) {
+      const SignoffDrcViolation& violation = violations[index];
+      view_.Selection().SelectRegion("", violation.x1, violation.y1,
+                                     violation.x2, violation.y2);
+      view_widget_->centerOn(ToScenePoint(
+          (violation.x1 + violation.x2) / 2,
+          (violation.y1 + violation.y2) / 2));
+      UpdateMinimap();
+    }
+    SetTrace("", false);
+  } else if (kind == "lvs-marker") {
+    const std::vector<SignoffLvsMismatch>& mismatches =
+        view_.Signoff().LvsMismatchList();
+    if (index >= 0 &&
+        index < static_cast<int>(mismatches.size())) {
+      const SignoffLvsMismatch& mismatch = mismatches[index];
+      view_.Selection().SelectRegion("", mismatch.x1, mismatch.y1,
+                                     mismatch.x2, mismatch.y2);
+      view_widget_->centerOn(ToScenePoint(
+          (mismatch.x1 + mismatch.x2) / 2,
+          (mismatch.y1 + mismatch.y2) / 2));
+      UpdateMinimap();
+    }
     SetTrace("", false);
   } else if (kind == "ruler") {
     // A click on a ruler selects it: Delete removes it.
