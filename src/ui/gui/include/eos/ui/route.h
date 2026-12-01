@@ -55,6 +55,17 @@ struct RouteViaPoint {
   int y = 0;
 };
 
+// One unwired net's pin positions: the net, and the center
+// of each of its terminals' pin boxes in database units, in
+// database order (instance terminals then block terminals).
+// A single-terminal net carries one point: it has nowhere to
+// fly to, so the canvas marks it with a dot instead of a
+// flight line.
+struct RouteUnwiredNet {
+  std::string net;
+  std::vector<std::pair<int, int>> pins;
+};
+
 // One scene's post-route worst slack, as the route run
 // measured it, in nanoseconds.
 struct RouteSlack {
@@ -72,11 +83,20 @@ class RouteModel {
   // with no wire, and one "slack" line per scene the run
   // measured, or one "sta_note" line carrying the run's
   // unavailable statement verbatim when its STA leg could not
-  // analyze. Layer numbers must be unique and in range order;
-  // wire and via lines must name layers from the layer list;
-  // a slack or sta_note line must follow the geometry lines
-  // (a run carries slack lines or one note, never both); the
-  // points list on a wire line must hold an even count of
+  // analyze. The header may also carry the U6b optional keys
+  // "dbu_per_micron" (database units per micron, from the
+  // technology) and "site" (the placement site's width and
+  // height in database units, "w,h"); an "unwired" line may
+  // also carry "pins" (the net's pin centers, comma-separated
+  // x,y pairs, at least one point). Old payloads without the
+  // optional keys still parse (units 0.0 and no site, no pin
+  // positions); a present optional key must parse, so a
+  // mismatched producer fails closed instead of half-loading.
+  // Layer numbers must be unique and in range order; wire and
+  // via lines must name layers from the layer list; a slack
+  // or sta_note line must follow the geometry lines (a run
+  // carries slack lines or one note, never both); the points
+  // list on a wire line must hold an even count of
   // coordinates. Returns false (model unchanged) on any
   // malformed line, unknown key, duplicate layer number,
   // unknown layer, bad number, odd points count, or count
@@ -98,11 +118,28 @@ class RouteModel {
   const std::string& LibertyCorner() const { return liberty_corner_; }
   const RouteRect& DieArea() const { return die_; }
   const RouteRect& CoreArea() const { return core_; }
+  // Database units per micron from the header, or 0.0 when
+  // the payload predates the U6b extension: the canvas
+  // reports distances in DBU only then, never a converted
+  // number from an assumed scale.
+  double DbuPerMicron() const { return dbu_per_micron_; }
+  // The placement site size (width, height) in database
+  // units from the header, or {0, 0} when the payload
+  // predates the U6b extension: the ruler snaps only when a
+  // grid is known.
+  std::array<int, 2> SiteSize() const { return site_; }
+  bool HasSite() const { return site_[0] > 0 && site_[1] > 0; }
   const std::vector<RouteLayer>& Layers() const { return layers_; }
   const std::vector<RouteSegment>& Segments() const { return segments_; }
   const std::vector<RouteViaPoint>& Vias() const { return vias_; }
   const std::vector<std::string>& UnwiredNets() const {
     return unwired_nets_;
+  }
+  // The unwired nets that carry pin positions, in payload
+  // order; a net with no "pins" key is absent here (its name
+  // is still in UnwiredNets()).
+  const std::vector<RouteUnwiredNet>& UnwiredPins() const {
+    return unwired_pins_;
   }
   const std::vector<RouteSlack>& Slacks() const { return slacks_; }
   const std::string& StaNote() const { return sta_note_; }
@@ -132,8 +169,11 @@ class RouteModel {
   std::vector<RouteSegment> segments_;
   std::vector<RouteViaPoint> vias_;
   std::vector<std::string> unwired_nets_;
+  std::vector<RouteUnwiredNet> unwired_pins_;
   std::vector<RouteSlack> slacks_;
   std::string sta_note_;
+  double dbu_per_micron_ = 0.0;
+  std::array<int, 2> site_ = {0, 0};
 };
 
 }  // namespace eos::ui

@@ -11786,7 +11786,13 @@ void RegisterCoreCommands(CommandRegistry& registry) {
   // post-route STA outcome) plus the live routed geometry
   // (one wire line per routed path segment, one via line per
   // via, one unwired line per signal net with no wire) and
-  // the die and core rectangles in the header. It is a query,
+  // the die and core rectangles in the header. The U6b
+  // extension adds the header's dbu_per_micron (database units
+  // per micron, from the technology) and site (the placement
+  // site's width and height in database units, from the first
+  // row's site), and each unwired line's pins (the net's pin
+  // centers in database units, for the canvas's flight lines).
+  // It is a query,
   // not a report: it runs no engine, writes no file, and
   // changes no session state. The counts come from the stored
   // record and the geometry from the live database at query
@@ -11847,6 +11853,34 @@ void RegisterCoreCommands(CommandRegistry& registry) {
             " liberty_corner=" + record.liberty_corner +
             " die=" + area_text(floorplan.die_area) +
             " core=" + area_text(floorplan.core_area);
+        // U6b: the layout canvas's scale and snap grid. The
+        // floorplan payload carries neither (its model holds
+        // rows and pins only), so the route payload — the
+        // canvas's primary source — carries them: the units
+        // from the technology, the site from the first row.
+        // Either is omitted when its source has nothing to
+        // report; the model treats both as unknown then.
+        odb::dbDatabase* db = ctx.timing.odb->RawDatabase();
+        odb::dbTech* tech = db->getTech();
+        const int dbu_per_micron = tech->getDbUnitsPerMicron();
+        if (dbu_per_micron > 0) {
+          payload += " dbu_per_micron=" +
+                     FormatNumber(
+                         static_cast<double>(dbu_per_micron));
+        }
+        odb::dbBlock* block =
+            db->getChip() ? db->getChip()->getBlock() : nullptr;
+        odb::dbSite* site = nullptr;
+        if (block != nullptr) {
+          for (odb::dbRow* row : block->getRows()) {
+            site = row->getSite();
+            break;
+          }
+        }
+        if (site != nullptr) {
+          payload += " site=" + std::to_string(site->getWidth()) +
+                     "," + std::to_string(site->getHeight());
+        }
         for (const CommandContext::RouteSession::LayerResult& layer :
              record.layers) {
           payload += "\nlayer number=" + std::to_string(layer.number) +
@@ -11875,7 +11909,40 @@ void RegisterCoreCommands(CommandRegistry& registry) {
                      " y=" + std::to_string(via.y);
         }
         for (const std::string& net : geometry.unwired_nets) {
+          // U6b: the pin centers of an unwired net, for the
+          // canvas's flight lines. Instance terminals read
+          // the placed instance's transformed pin box; block
+          // terminals read the placed pin's box. A terminal
+          // with no placed geometry is skipped, so a net with
+          // no located terminal keeps the bare line.
+          std::string pins;
+          if (block != nullptr) {
+            odb::dbNet* db_net = block->findNet(net.c_str());
+            if (db_net != nullptr) {
+              auto add_point = [&pins](const odb::Rect& box) {
+                if (box.xMax() <= box.xMin() ||
+                    box.yMax() <= box.yMin()) {
+                  return;
+                }
+                if (!pins.empty()) pins += ",";
+                pins += std::to_string((box.xMin() + box.xMax()) / 2) +
+                        "," +
+                        std::to_string((box.yMin() + box.yMax()) / 2);
+              };
+              for (odb::dbITerm* iterm : db_net->getITerms()) {
+                if (!iterm->getInst()->isPlaced()) continue;
+                add_point(iterm->getBBox());
+              }
+              for (odb::dbBTerm* bterm : db_net->getBTerms()) {
+                if (!bterm->getFirstPinPlacementStatus().isPlaced()) {
+                  continue;
+                }
+                add_point(bterm->getBBox());
+              }
+            }
+          }
           payload += "\nunwired net=" + net;
+          if (!pins.empty()) payload += " pins=" + pins;
         }
         for (const auto& slack : record.scene_slacks) {
           payload += "\nslack scene=" + slack.first +

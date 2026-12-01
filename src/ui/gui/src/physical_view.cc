@@ -20,6 +20,10 @@ PhysicalView::PhysicalView(SessionView& view, QWidget* parent)
   splitter_->setStretchFactor(1, 1);
   layout->addWidget(splitter_);
   palette_->SetChangeCallback([this]() { layout_->Refresh(); });
+  // U6b: a bookmark applied on the canvas can change the
+  // palette's visible rows, so the palette refreshes when
+  // the canvas says its layers changed.
+  layout_->SetLayersChangedCallback([this]() { palette_->Refresh(); });
   Refresh();
 }
 
