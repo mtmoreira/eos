@@ -615,6 +615,10 @@ void SessionView::RefreshIssues() {
   issues_key_ = key;
 }
 
+void SessionView::RefreshIssueList() {
+  issue_list_.Build(issues_, signoff_);
+}
+
 void SessionView::RefreshTiming() {
   // The clear is gated on the clock rows as well as the stored
   // results: a session holding clocks but no timing run shows
