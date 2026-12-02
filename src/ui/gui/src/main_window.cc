@@ -24,7 +24,6 @@
 #include <QStatusBar>
 #include <QStringListModel>
 #include <QTabWidget>
-#include <QTableWidget>
 #include <QTextCharFormat>
 #include <QTextCursor>
 #include <QVBoxLayout>
@@ -40,6 +39,7 @@
 #include "code_editor_view.h"
 #include "find_dialog.h"
 #include "hierarchy_browser.h"
+#include "issues_view.h"
 #include "panel_text.h"
 #include "panels_view.h"
 #include "physical_view.h"
@@ -87,93 +87,6 @@ const char* kStepNames[12] = {"Read",    "Elaborate", "Generic synth",
 std::string StepText(const char* name, StepStatus status) {
   return std::string(name) +
          (status == StepStatus::kDone ? ": Done" : ": Pending");
-}
-
-// The issues tab label: "Issues" when there is nothing to
-// count, else the nonzero counts in severity order, so the
-// counts are always visible on the tab itself. (The pre-U1
-// PanelsView Issues tab label, unchanged.)
-std::string IssuesTabText(const IssuesModel& issues) {
-  const int errors = issues.ErrorCount();
-  const int warnings = issues.WarningCount();
-  const int infos = issues.InfoCount();
-  if (errors == 0 && warnings == 0 && infos == 0) return "Issues";
-  std::string text = "Issues (";
-  bool first = true;
-  auto add = [&](int count, const char* word) {
-    if (count == 0) return;
-    if (!first) text += ", ";
-    first = false;
-    text += std::to_string(count);
-    text += " ";
-    text += word;
-    if (count != 1) text += "s";
-  };
-  add(errors, "error");
-  add(warnings, "warning");
-  add(infos, "info");
-  text += ")";
-  return text;
-}
-
-// The issues header: the counts plus what was checked, so the
-// empty state states what was checked. When no design is
-// elaborated the model is not loaded, and the header says so.
-std::string IssuesHeaderText(const IssuesModel& issues) {
-  if (!issues.Loaded()) {
-    return "No elaborated design yet. Run eos::elaborate to check "
-           "the design.";
-  }
-  const int errors = issues.ErrorCount();
-  const int warnings = issues.WarningCount();
-  const int infos = issues.InfoCount();
-  std::string text;
-  if (errors == 0 && warnings == 0 && infos == 0) {
-    text = "No issues. ";
-  } else {
-    text = std::to_string(errors) + " error" +
-           (errors == 1 ? "" : "s") + ", " + std::to_string(warnings) +
-           " warning" + (warnings == 1 ? "" : "s") + ", " +
-           std::to_string(infos) + " info. ";
-  }
-  text += "Checked: " + issues.Checked() + " (" + issues.Netlist() +
-          " netlist).";
-  return text;
-}
-
-// The content signature of the issues model: the checked list,
-// the netlist, and every issue's fields. A refresh whose
-// signature matches the table's skips the rebuild, so the row
-// selection survives.
-std::string IssuesSignature(const IssuesModel& issues) {
-  std::string signature = issues.Checked();
-  signature += "|";
-  signature += issues.Netlist();
-  for (const GuiIssue& issue : issues.Issues()) {
-    signature += "|";
-    signature += issue.severity;
-    signature += ",";
-    signature += issue.code;
-    signature += ",";
-    signature += issue.module;
-    signature += ",";
-    signature += issue.path;
-    signature += ",";
-    signature += issue.target;
-    signature += ",";
-    signature += issue.file;
-    signature += ",";
-    signature += std::to_string(issue.line);
-    signature += ",";
-    signature += issue.message;
-  }
-  return signature;
-}
-
-std::string IssueSourceText(const GuiIssue& issue) {
-  if (issue.file.empty()) return "(no location)";
-  if (issue.line == 0) return issue.file;
-  return issue.file + ":" + std::to_string(issue.line);
 }
 
 // The Session tab's transitional host (until U9): the
@@ -373,35 +286,27 @@ MainWindow::MainWindow(SessionView& view, QWidget* parent)
   timing_paths_view_ = new TimingPathsView(view_, subwindows_);
   timing_paths_view_->SetActionCallback([this]() { Refresh(); });
   subwindows_->addTab(timing_paths_view_, "Timing Paths");
-  // Issues tab: the header and table that were PanelsView's
-  // Issues tab, with identical rendering. Clicking a row
-  // locates the issue through PanelsView::LocateIssue: the
-  // instance is selected in the hierarchy and the offending
-  // gate is highlighted in the schematic.
-  auto* issues_tab = new QWidget(subwindows_);
-  auto* issues_layout = new QVBoxLayout(issues_tab);
-  issues_header_ = new QLabel(issues_tab);
-  issues_header_->setWordWrap(true);
-  issues_layout->addWidget(issues_header_);
-  issues_table_ = new QTableWidget(issues_tab);
-  issues_table_->setColumnCount(6);
-  issues_table_->setHorizontalHeaderLabels(
-      {"Severity", "Code", "Message", "Source", "Instance path",
-       "Module"});
-  issues_table_->setEditTriggers(QTableWidget::NoEditTriggers);
-  issues_table_->setSelectionBehavior(QTableWidget::SelectRows);
-  issues_table_->setSelectionMode(QTableWidget::SingleSelection);
-  issues_layout->addWidget(issues_table_, 1);
-  subwindows_->addTab(issues_tab, "Issues");
-  connect(issues_table_, &QTableWidget::cellClicked,
-          [this](int row, int) {
-            const std::vector<GuiIssue>& issues = view_.Issues().Issues();
-            if (row < 0 ||
-                row >= static_cast<int>(issues.size())) {
-              return;
-            }
-            panels_->LocateIssue(issues[row].path, issues[row].target);
-          });
+  // Issues tab: the real Issues subwindow (GUI refactor U7):
+  // the merged elaboration, DRC, and LVS list with a severity
+  // filter and a Locate button per row. Elaboration rows
+  // locate as the transitional host did (instance selected in
+  // the hierarchy, offending gate highlighted in the
+  // schematic); DRC/LVS rows publish the violation's region
+  // and show the Layout tab.
+  issues_view_ = new IssuesView(view_, subwindows_);
+  issues_view_->SetHighlightGateCallback(
+      [this](const std::string& target) {
+        schematic_view_->HighlightGate(target);
+      });
+  issues_view_->SetActionCallback([this]() {
+    ShowSubwindow(kSchematicTab);
+    Refresh();
+  });
+  issues_view_->SetLayoutCallback([this]() {
+    ShowSubwindow(kLayoutTab);
+    Refresh();
+  });
+  subwindows_->addTab(issues_view_, "Issues");
   // Reports tab: the transitional Results and Opt log hosts
   // in a vertical splitter, until U8 restructures them as
   // report entries.
@@ -420,17 +325,9 @@ MainWindow::MainWindow(SessionView& view, QWidget* parent)
   middle->addWidget(subwindows_);
   // Right column: the Clocks and Signoff panels, hosted
   // transitionally until they move to the Analysis window
-  // (U10/U11). An issue click highlights the offending gate
-  // in the center schematic; a schematic breadcrumb click
-  // refreshes the window through the action callback.
+  // (U10/U11). A schematic breadcrumb click refreshes the
+  // window through the action callback.
   panels_ = new PanelsView(view_, middle);
-  panels_->SetActionCallback([this]() {
-    ShowSubwindow(kSchematicTab);
-    Refresh();
-  });
-  panels_->SetHighlightGateCallback([this](const std::string& target) {
-    schematic_view_->HighlightGate(target);
-  });
   middle->addWidget(panels_);
   middle->setStretchFactor(1, 1);
   layout->addWidget(middle, 1);
@@ -683,6 +580,8 @@ TimingPathsView* MainWindow::TimingPaths() const {
 
 PhysicalView* MainWindow::Physical() const { return physical_view_; }
 
+IssuesView* MainWindow::Issues() const { return issues_view_; }
+
 int MainWindow::CurrentRightTab() const {
   return panels_->currentIndex();
 }
@@ -829,6 +728,7 @@ void MainWindow::Refresh() {
   view_.RefreshFinish();
   view_.RefreshGds();
   view_.RefreshSignoff();
+  view_.RefreshIssueList();
   view_.RefreshLog();
   view_.RefreshInspector();
   browser_->Refresh();
@@ -857,7 +757,9 @@ void MainWindow::Refresh() {
   physical_was_showing_ = physical_showing;
   panels_->Refresh();
   RefreshSteps();
-  RefreshIssues();
+  issues_view_->Refresh();
+  subwindows_->setTabText(
+      kIssuesTab, QString::fromStdString(issues_view_->TabText()));
   RefreshHosts();
   RefreshStatusBar();
   RefreshConsole();
@@ -878,42 +780,6 @@ void MainWindow::RefreshSteps() {
   checkpoint_label_->setText(QString::fromStdString(
       checkpoint.empty() ? "Checkpoint: none"
                          : "Checkpoint: " + checkpoint));
-}
-
-void MainWindow::RefreshIssues() {
-  const IssuesModel& issues = view_.Issues();
-  issues_header_->setText(
-      QString::fromStdString(IssuesHeaderText(issues)));
-  subwindows_->setTabText(
-      kIssuesTab, QString::fromStdString(IssuesTabText(issues)));
-  const std::string signature = IssuesSignature(issues);
-  if (signature == issues_signature_) return;
-  issues_signature_ = signature;
-  issues_table_->setRowCount(
-      static_cast<int>(issues.Issues().size()));
-  int row = 0;
-  for (const GuiIssue& issue : issues.Issues()) {
-    issues_table_->setItem(
-        row, 0, new QTableWidgetItem(QString::fromStdString(
-                     issue.severity)));
-    issues_table_->setItem(
-        row, 1, new QTableWidgetItem(QString::fromStdString(issue.code)));
-    issues_table_->setItem(
-        row, 2,
-        new QTableWidgetItem(QString::fromStdString(issue.message)));
-    issues_table_->setItem(
-        row, 3,
-        new QTableWidgetItem(
-            QString::fromStdString(IssueSourceText(issue))));
-    issues_table_->setItem(
-        row, 4,
-        new QTableWidgetItem(QString::fromStdString(
-            IssuesModel::DisplayPath(issue))));
-    issues_table_->setItem(
-        row, 5,
-        new QTableWidgetItem(QString::fromStdString(issue.module)));
-    ++row;
-  }
 }
 
 void MainWindow::RefreshHosts() {

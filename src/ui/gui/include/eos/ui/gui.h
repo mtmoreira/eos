@@ -27,6 +27,7 @@
 #include "eos/ui/gds.h"
 #include "eos/ui/hierarchy.h"
 #include "eos/ui/inspector.h"
+#include "eos/ui/issue_list.h"
 #include "eos/ui/issues.h"
 #include "eos/ui/panels.h"
 #include "eos/ui/placement.h"
@@ -269,6 +270,21 @@ class SessionView {
   // failure), so the message does not repeat on every refresh
   // cycle.
   void RefreshIssues();
+
+  // Unified issues list (GUI refactor U7): the merged
+  // elaboration, DRC, and LVS rows the Issues subwindow
+  // reads, rebuilt from the two source models (see
+  // RefreshIssueList). A row keeps its source, object
+  // reference, and bounding box where one exists, so the
+  // view can locate it.
+  const IssueListModel& IssueList() const { return issue_list_; }
+
+  // Rebuilds the unified issues list from the elaboration
+  // issues and the signoff models: a pure merge, so it runs
+  // on every refresh and cannot fail. The window calls it
+  // after RefreshIssues and RefreshSignoff, so both sources
+  // are current.
+  void RefreshIssueList();
 
   // Timing model, refreshed from the live session (see
   // RefreshTiming). The Timing panel reads this: the per-scene
@@ -793,6 +809,9 @@ class SessionView {
   // model is loaded.
   std::string gds_key_;
   SignoffModel signoff_;
+  // The merged issues list, rebuilt by RefreshIssueList from
+  // issues_ and signoff_ (see the accessor above).
+  IssueListModel issue_list_;
   SelectionModel selection_;
   InspectorModel inspector_;
   FindModel find_;

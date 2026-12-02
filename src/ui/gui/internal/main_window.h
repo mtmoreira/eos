@@ -38,13 +38,13 @@ class QPlainTextEdit;
 class QPushButton;
 class QStringListModel;
 class QTabWidget;
-class QTableWidget;
 
 namespace eos::ui {
 
 class CodeEditorView;
 class FindDialog;
 class HierarchyBrowser;
+class IssuesView;
 class PanelsView;
 class PhysicalView;
 class SchematicView;
@@ -101,6 +101,10 @@ class MainWindow : public QMainWindow {
   // palette preset and canvas source after navigation.
   PhysicalView* Physical() const;
 
+  // The Issues subwindow (U7), for unit tests to drive the
+  // table, filter, and locate buttons through the real view.
+  IssuesView* Issues() const;
+
   // Records that the terminal stdin reached EOF (U6). A window
   // hidden with no terminal left cannot be reopened, so in that
   // state the application quits instead of lingering headless.
@@ -128,7 +132,6 @@ class MainWindow : public QMainWindow {
   void ShowSubwindow(int index);
   void ShowDockTab(int index);
   void RefreshSteps();
-  void RefreshIssues();
   void RefreshHosts();
   void RefreshStatusBar();
   void RefreshConsole();
@@ -176,11 +179,10 @@ class MainWindow : public QMainWindow {
   CodeEditorView* code_editor_view_ = nullptr;
   // The Timing Paths subwindow (GUI refactor U5).
   TimingPathsView* timing_paths_view_ = nullptr;
-  // The Issues subwindow's table and header (moved from
-  // PanelsView in U1 with identical rendering).
-  QLabel* issues_header_ = nullptr;
-  QTableWidget* issues_table_ = nullptr;
-  std::string issues_signature_;
+  // The Issues subwindow (GUI refactor U7): the merged
+  // elaboration, DRC, and LVS list. It replaced the
+  // transitional header-and-table host in U7.
+  IssuesView* issues_view_ = nullptr;
   // The Session subwindow's transitional host: the checkpoint
   // state and the stage-record presence lines, until U9 builds
   // the real Session view.

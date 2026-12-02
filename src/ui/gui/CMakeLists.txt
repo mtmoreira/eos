@@ -23,6 +23,7 @@ add_library(eda_ui_gui STATIC
   src/floorplan.cc
   src/hierarchy.cc
   src/issues.cc
+  src/issue_list.cc
   src/panels.cc
   src/placement.cc
   src/schematic.cc
@@ -38,6 +39,7 @@ if(Qt6_FOUND)
   target_sources(eda_ui_gui PRIVATE
     src/main_window.cc
     src/code_editor_view.cc
+    src/issues_view.cc
     src/timing_paths_view.cc
     src/find_dialog.cc
     src/hierarchy_browser.cc

@@ -384,17 +384,4 @@ void PanelsView::ShowTab(int index) {
   setCurrentIndex(index);
 }
 
-void PanelsView::LocateIssue(const std::string& path,
-                             const std::string& target) {
-  // The navigation half is the session's generalized Locate
-  // since U2 (SessionView::LocateInstance); this widget keeps
-  // only its own half: the gate highlight and the refresh
-  // callback. The judged behavior is unchanged.
-  if (!view_.LocateInstance(path)) return;
-  if (view_.DiagramLevelIsLeaf() && on_highlight_gate_) {
-    on_highlight_gate_(target);
-  }
-  if (on_action_) on_action_();
-}
-
 }  // namespace eos::ui

@@ -18,6 +18,7 @@
 #include "eos/ui/find.h"
 #include "eos/ui/floorplan.h"
 #include "eos/ui/hierarchy.h"
+#include "eos/ui/issue_list.h"
 #include "eos/ui/issues.h"
 #include "eos/ui/layout_layers.h"
 #include "eos/ui/panels.h"
@@ -62,6 +63,7 @@
 
 #include "block_diagram.h"
 #include "code_editor_view.h"
+#include "issues_view.h"
 #include "panel_text.h"
 #include "physical_view.h"
 #include "layer_palette_view.h"
@@ -128,7 +130,11 @@ using eos::ui::GateSymbol;
 using eos::ui::GuiIssue;
 using eos::ui::HierarchyModel;
 using eos::ui::HierarchyNode;
+using eos::ui::IssueListModel;
+using eos::ui::IssueSource;
 using eos::ui::IssuesModel;
+using eos::ui::IssuesView;
+using eos::ui::ListedIssue;
 using eos::ui::LiveStatsModel;
 using eos::ui::MappedSynthModel;
 using eos::ui::NetLabel;
@@ -4258,6 +4264,110 @@ TEST(IssuesModel, ReloadReplacesPreviousIssues) {
   model.Clear();
   EXPECT_FALSE(model.Loaded());
   EXPECT_TRUE(model.Issues().empty());
+}
+
+// U7: the merged list over elaboration issues plus the
+// in-tree DRC violations: sources labeled, severity order
+// stable (the elaboration error and the DRC error first, in
+// source order, then the warning, then the info), DRC rows
+// carrying the check, net, layer, and bbox.
+TEST(IssueListModel, MergesElaborationAndDrcWithSourcesLabeled) {
+  IssuesModel issues;
+  ASSERT_TRUE(issues.LoadPayload(kIssuesPayload));
+  SignoffModel signoff;
+  ASSERT_TRUE(signoff.LoadPayload(kSignoffIntreePayload));
+  ASSERT_EQ(signoff.DrcViolationList().size(), 1u);
+  IssueListModel list;
+  list.Build(issues, signoff);
+  ASSERT_EQ(list.Rows().size(), 4u);
+  EXPECT_EQ(list.ElaborationCount(), 3u);
+  EXPECT_EQ(list.DrcCount(), 1u);
+  EXPECT_EQ(list.LvsCount(), 0u);
+  EXPECT_EQ(list.ErrorCount(), 2);
+  EXPECT_EQ(list.WarningCount(), 1);
+  EXPECT_EQ(list.InfoCount(), 1);
+  EXPECT_EQ(list.Rows()[0].source, IssueSource::kElaboration);
+  EXPECT_EQ(list.Rows()[0].severity, "error");
+  EXPECT_EQ(list.Rows()[0].code, "unresolved_reference");
+  EXPECT_EQ(list.Rows()[1].source, IssueSource::kDrc);
+  EXPECT_EQ(list.Rows()[1].severity, "error");
+  EXPECT_EQ(list.Rows()[1].code, "metal1.width");
+  EXPECT_EQ(list.Rows()[1].message, "width=30");
+  EXPECT_EQ(list.Rows()[1].object, "n_mid");
+  EXPECT_EQ(list.Rows()[1].layer, "metal1");
+  EXPECT_EQ(list.Rows()[1].net, "n_mid");
+  EXPECT_TRUE(list.Rows()[1].has_bbox);
+  EXPECT_EQ(list.Rows()[1].x1, 2985);
+  EXPECT_EQ(list.Rows()[1].y1, 6900);
+  EXPECT_EQ(list.Rows()[1].x2, 3015);
+  EXPECT_EQ(list.Rows()[1].y2, 7100);
+  EXPECT_EQ(list.Rows()[2].severity, "warning");
+  EXPECT_EQ(list.Rows()[2].code, "unconnected_port");
+  EXPECT_EQ(list.Rows()[3].severity, "info");
+  EXPECT_EQ(list.Rows()[3].code, "empty_module");
+  // The elaboration rows keep their locate references; the
+  // DRC row carries none.
+  EXPECT_EQ(list.Rows()[2].path, "top/u_mid");
+  EXPECT_EQ(list.Rows()[2].target, "u_add");
+  EXPECT_TRUE(list.Rows()[1].path.empty());
+  EXPECT_TRUE(list.Rows()[1].target.empty());
+  EXPECT_FALSE(list.Rows()[0].has_bbox);
+  list.Clear();
+  EXPECT_TRUE(list.Rows().empty());
+  EXPECT_EQ(list.ElaborationCount(), 0u);
+}
+
+// U7: the merged list over elaboration issues plus the
+// in-tree LVS mismatches: both mismatch kinds labeled, with
+// their nets, pins, layers, and bboxes.
+TEST(IssueListModel, MergesElaborationAndLvsWithSourcesLabeled) {
+  IssuesModel issues;
+  ASSERT_TRUE(issues.LoadPayload(kIssuesPayload));
+  SignoffModel signoff;
+  ASSERT_TRUE(signoff.LoadPayload(kSignoffLvsIntreePayload));
+  ASSERT_EQ(signoff.LvsMismatchList().size(), 2u);
+  IssueListModel list;
+  list.Build(issues, signoff);
+  ASSERT_EQ(list.Rows().size(), 5u);
+  EXPECT_EQ(list.ElaborationCount(), 3u);
+  EXPECT_EQ(list.DrcCount(), 0u);
+  EXPECT_EQ(list.LvsCount(), 2u);
+  EXPECT_EQ(list.ErrorCount(), 3);
+  EXPECT_EQ(list.Rows()[0].source, IssueSource::kElaboration);
+  EXPECT_EQ(list.Rows()[1].source, IssueSource::kLvs);
+  EXPECT_EQ(list.Rows()[1].code, "open");
+  EXPECT_EQ(list.Rows()[1].object, "n_mid");
+  EXPECT_EQ(list.Rows()[1].net, "n_mid");
+  EXPECT_NE(list.Rows()[1].message.find("pin=u_cnt/_800_:CK"),
+            std::string::npos);
+  EXPECT_TRUE(list.Rows()[1].layer.empty());
+  EXPECT_TRUE(list.Rows()[1].has_bbox);
+  EXPECT_EQ(list.Rows()[1].x1, 100);
+  EXPECT_EQ(list.Rows()[1].y1, 200);
+  EXPECT_EQ(list.Rows()[1].x2, 300);
+  EXPECT_EQ(list.Rows()[1].y2, 400);
+  EXPECT_EQ(list.Rows()[2].source, IssueSource::kLvs);
+  EXPECT_EQ(list.Rows()[2].code, "short");
+  EXPECT_EQ(list.Rows()[2].object, "n_a");
+  EXPECT_EQ(list.Rows()[2].layer, "em2");
+  EXPECT_NE(list.Rows()[2].message.find("other_net=n_b"),
+            std::string::npos);
+  EXPECT_EQ(list.Rows()[2].x1, 500);
+  EXPECT_EQ(list.Rows()[2].y2, 700);
+  EXPECT_EQ(list.Rows()[3].severity, "warning");
+  EXPECT_EQ(list.Rows()[4].severity, "info");
+  // A rebuild replaces the rows whole: an unloaded signoff
+  // leaves the elaboration rows alone.
+  SignoffModel empty_signoff;
+  list.Build(issues, empty_signoff);
+  ASSERT_EQ(list.Rows().size(), 3u);
+  EXPECT_EQ(list.DrcCount(), 0u);
+  EXPECT_EQ(list.LvsCount(), 0u);
+  // Source names as the view renders them.
+  EXPECT_EQ(IssueListModel::SourceName(IssueSource::kElaboration),
+            "elaboration");
+  EXPECT_EQ(IssueListModel::SourceName(IssueSource::kDrc), "drc");
+  EXPECT_EQ(IssueListModel::SourceName(IssueSource::kLvs), "lvs");
 }
 
 // A full timing_summary payload for the optloop acceptance
@@ -9608,16 +9718,20 @@ TEST(PanelText, ResultsShowsMappedSynthesis) {
   EXPECT_NE(text.find("Equivalence: equivalent"), std::string::npos);
 }
 
-// An issue on the leaf adder module, so LocateIssue must
-// highlight its gate in the center schematic.
+// One issue on the leaf adder module (the PanelsView-era
+// fixture for the leaf-locate test, kept verbatim).
 const char kLeafIssuePayload[] =
-    "checked=hierarchy resolution\\n"
-    "netlist=elaborated\\n"
+    "checked=hierarchy resolution\n"
+    "netlist=elaborated\n"
     "issue severity=warning code=unconnected_port module=adder "
     "path=top/u_mid/u_add target=add file= line=0 message=Port Y "
-    "of cell add is unconnected\\n";
+    "of cell add is unconnected\n";
 
-TEST(PanelsView, LocateIssueHighlightsGateInCenterSchematic) {
+// An issue on the leaf adder module, so locating its row
+// must highlight its gate in the center schematic (U7: the
+// PanelsView-era LocateIssue test, driven against the new
+// IssuesView with identical assertions).
+TEST(IssuesView, LocateElaborationIssueHighlightsGateInCenterSchematic) {
   OutlineTestApp();
   CommandRegistry registry;
   RegisterHierarchyCommand(registry, kNestedPayload, true);
@@ -9630,20 +9744,25 @@ TEST(PanelsView, LocateIssueHighlightsGateInCenterSchematic) {
   SessionView view(registry, context);
   view.RefreshHierarchy();
   view.RefreshIssues();
-  PanelsView panels(view);
+  view.RefreshIssueList();
+  ASSERT_EQ(view.IssueList().Rows().size(), 1u);
+  IssuesView issues(view);
   std::string highlighted;
-  panels.SetHighlightGateCallback(
+  issues.SetHighlightGateCallback(
       [&highlighted](const std::string& target) { highlighted = target; });
   bool refreshed = false;
-  panels.SetActionCallback([&refreshed]() { refreshed = true; });
-  panels.LocateIssue("top/u_mid/u_add", "add");
+  issues.SetActionCallback([&refreshed]() { refreshed = true; });
+  issues.LocateRow(0);
   EXPECT_EQ(view.DiagramLevel(), "top/u_mid/u_add");
   EXPECT_TRUE(view.DiagramLevelIsLeaf());
   EXPECT_EQ(highlighted, "add");
   EXPECT_TRUE(refreshed);
 }
 
-TEST(PanelsView, LocateIssueSkipsHighlightForNonLeafLevel) {
+// The same locate on a non-leaf level skips the highlight
+// (U7: the PanelsView-era test, against the new view; the
+// warning row of the issues fixture sits on top/u_mid).
+TEST(IssuesView, LocateElaborationIssueSkipsHighlightForNonLeafLevel) {
   OutlineTestApp();
   CommandRegistry registry;
   RegisterHierarchyCommand(registry, kNestedPayload, true);
@@ -9656,17 +9775,149 @@ TEST(PanelsView, LocateIssueSkipsHighlightForNonLeafLevel) {
   SessionView view(registry, context);
   view.RefreshHierarchy();
   view.RefreshIssues();
-  PanelsView panels(view);
+  view.RefreshIssueList();
+  ASSERT_EQ(view.IssueList().Rows().size(), 3u);
+  IssuesView issues(view);
   std::string highlighted;
-  panels.SetHighlightGateCallback(
+  issues.SetHighlightGateCallback(
       [&highlighted](const std::string& target) { highlighted = target; });
   bool refreshed = false;
-  panels.SetActionCallback([&refreshed]() { refreshed = true; });
-  panels.LocateIssue("top/u_mid", "u_add");
+  issues.SetActionCallback([&refreshed]() { refreshed = true; });
+  // Row 1 is the warning on path top/u_mid (the severity
+  // sort puts the error first).
+  issues.LocateRow(1);
   EXPECT_EQ(view.DiagramLevel(), "top/u_mid");
   EXPECT_FALSE(view.DiagramLevelIsLeaf());
   EXPECT_TRUE(highlighted.empty());
   EXPECT_TRUE(refreshed);
+}
+
+// U7: locating a DRC row publishes the violation's region
+// selection with its exact bbox and fires the layout
+// callback (not the schematic action callback).
+TEST(IssuesView, LocateDrcRowPublishesRegionAndShowsLayout) {
+  OutlineTestApp();
+  CommandRegistry registry;
+  RegisterHierarchyCommand(registry, kNestedPayload, true);
+  RegisterIssuesCommand(registry, kIssuesPayload, true);
+  RegisterSignoffCommand(registry, kSignoffIntreePayload, true);
+  CommandContext context;
+  context.synth.elaborated = true;
+  context.synth.top_cell = "top";
+  SessionView view(registry, context);
+  view.RefreshHierarchy();
+  view.RefreshIssues();
+  view.RefreshSignoff();
+  view.RefreshIssueList();
+  ASSERT_EQ(view.IssueList().Rows().size(), 4u);
+  IssuesView issues(view);
+  bool layout_shown = false;
+  issues.SetLayoutCallback([&layout_shown]() { layout_shown = true; });
+  bool action_fired = false;
+  issues.SetActionCallback([&action_fired]() { action_fired = true; });
+  // Row 1 is the DRC error (the elaboration error is row 0).
+  issues.LocateRow(1);
+  EXPECT_EQ(view.Selection().Current().kind,
+            Selection::Kind::kIssueRegion);
+  EXPECT_EQ(view.Selection().Current().net, "n_mid");
+  EXPECT_EQ(view.Selection().Current().x1, 2985);
+  EXPECT_EQ(view.Selection().Current().y1, 6900);
+  EXPECT_EQ(view.Selection().Current().x2, 3015);
+  EXPECT_EQ(view.Selection().Current().y2, 7100);
+  EXPECT_TRUE(layout_shown);
+  EXPECT_FALSE(action_fired);
+}
+
+// U7: locating an LVS row publishes the mismatch's region
+// selection with its exact bbox.
+TEST(IssuesView, LocateLvsRowPublishesRegionAndShowsLayout) {
+  OutlineTestApp();
+  CommandRegistry registry;
+  RegisterHierarchyCommand(registry, kNestedPayload, true);
+  RegisterIssuesCommand(registry, kIssuesPayload, true);
+  RegisterSignoffCommand(registry, kSignoffLvsIntreePayload, true);
+  CommandContext context;
+  context.synth.elaborated = true;
+  context.synth.top_cell = "top";
+  SessionView view(registry, context);
+  view.RefreshHierarchy();
+  view.RefreshIssues();
+  view.RefreshSignoff();
+  view.RefreshIssueList();
+  ASSERT_EQ(view.IssueList().Rows().size(), 5u);
+  IssuesView issues(view);
+  bool layout_shown = false;
+  issues.SetLayoutCallback([&layout_shown]() { layout_shown = true; });
+  // Row 1 is the open mismatch (the elaboration error is row
+  // 0, the short is row 2).
+  issues.LocateRow(1);
+  EXPECT_EQ(view.Selection().Current().kind,
+            Selection::Kind::kIssueRegion);
+  EXPECT_EQ(view.Selection().Current().net, "n_mid");
+  EXPECT_EQ(view.Selection().Current().x1, 100);
+  EXPECT_EQ(view.Selection().Current().y1, 200);
+  EXPECT_EQ(view.Selection().Current().x2, 300);
+  EXPECT_EQ(view.Selection().Current().y2, 400);
+  EXPECT_TRUE(layout_shown);
+  // Row 2 is the short on n_a.
+  issues.LocateRow(2);
+  EXPECT_EQ(view.Selection().Current().net, "n_a");
+  EXPECT_EQ(view.Selection().Current().x1, 500);
+  EXPECT_EQ(view.Selection().Current().y2, 700);
+}
+
+// U7: the severity filter hides rows by severity, and the
+// header and tab label count the merged rows.
+TEST(IssuesView, SeverityFilterHidesRowsAndCountsAreMerged) {
+  OutlineTestApp();
+  CommandRegistry registry;
+  RegisterHierarchyCommand(registry, kNestedPayload, true);
+  RegisterIssuesCommand(registry, kIssuesPayload, true);
+  RegisterSignoffCommand(registry, kSignoffIntreePayload, true);
+  CommandContext context;
+  context.synth.elaborated = true;
+  context.synth.top_cell = "top";
+  SessionView view(registry, context);
+  view.RefreshHierarchy();
+  view.RefreshIssues();
+  view.RefreshSignoff();
+  view.RefreshIssueList();
+  IssuesView issues(view);
+  ASSERT_EQ(issues.RowCount(), 4);
+  EXPECT_EQ(issues.TabText(), "Issues (2 errors, 1 warning, 1 info)");
+  EXPECT_NE(issues.HeaderText().find("2 errors"), std::string::npos);
+  EXPECT_NE(issues.HeaderText().find("DRC: 1"), std::string::npos);
+  EXPECT_NE(issues.HeaderText().find("Elaboration: 3"),
+            std::string::npos);
+  EXPECT_NE(issues.HeaderText().find("Checked: hierarchy resolution"),
+            std::string::npos);
+  issues.SetSeverityFilter(true, false, false);
+  EXPECT_EQ(issues.RowCount(), 2);
+  issues.SetSeverityFilter(false, true, false);
+  EXPECT_EQ(issues.RowCount(), 1);
+  issues.SetSeverityFilter(false, false, true);
+  EXPECT_EQ(issues.RowCount(), 1);
+  issues.SetSeverityFilter(false, false, false);
+  EXPECT_EQ(issues.RowCount(), 0);
+  issues.SetSeverityFilter(true, true, true);
+  EXPECT_EQ(issues.RowCount(), 4);
+}
+
+// U7: with nothing loaded the view is empty and says so.
+TEST(IssuesView, EmptyStateWhenNothingLoaded) {
+  OutlineTestApp();
+  CommandRegistry registry;
+  CommandContext context;
+  SessionView view(registry, context);
+  view.RefreshIssueList();
+  IssuesView issues(view);
+  EXPECT_EQ(issues.RowCount(), 0);
+  EXPECT_EQ(issues.TabText(), "Issues");
+  EXPECT_NE(issues.HeaderText().find("No elaborated design yet"),
+            std::string::npos);
+  // Locating no row changes nothing.
+  issues.LocateRow(0);
+  EXPECT_TRUE(view.Selection().Empty());
 }
 
 // Edit > Find, end to end (U2): a Find for an instance path,
@@ -10051,6 +10302,31 @@ TEST(GuiSessionView, RefreshIssuesPopulatesModelWithoutEcho) {
   ASSERT_EQ(view.Issues().Issues().size(), 3u);
   EXPECT_EQ(view.Issues().ErrorCount(), 1);
   EXPECT_TRUE(view.EchoLog().empty());
+}
+
+// U7: RefreshIssueList merges the elaboration issues and
+// the signoff rows the session holds, without an echo line.
+TEST(GuiSessionView, RefreshIssueListMergesSourcesWithoutEcho) {
+  CommandRegistry registry;
+  RegisterIssuesCommand(registry, kIssuesPayload, true);
+  RegisterSignoffCommand(registry, kSignoffIntreePayload, true);
+  CommandContext context;
+  context.synth.elaborated = true;
+  context.synth.top_cell = "top";
+  SessionView view(registry, context);
+  view.RefreshIssues();
+  view.RefreshSignoff();
+  view.RefreshIssueList();
+  ASSERT_EQ(view.IssueList().Rows().size(), 4u);
+  EXPECT_EQ(view.IssueList().DrcCount(), 1u);
+  EXPECT_EQ(view.IssueList().LvsCount(), 0u);
+  EXPECT_TRUE(view.EchoLog().empty());
+  // With nothing loaded the list is empty.
+  CommandRegistry empty_registry;
+  CommandContext empty_context;
+  SessionView empty_view(empty_registry, empty_context);
+  empty_view.RefreshIssueList();
+  EXPECT_TRUE(empty_view.IssueList().Rows().empty());
 }
 
 // The generalized Locate (U2): LocateInstance is the

@@ -8,12 +8,13 @@
 // the widget is deleted. The other six tabs of the pre-U1
 // widget moved: Issues, Sources, Results, Timing, and Opt log
 // to the subwindow tabs as transitional hosts, Messages into
-// the dock Log (design section 4). The widget also still owns
-// LocateIssue, the issue-location path the Issues subwindow's
-// table drives. The schematic is not a tab here: it lives in
-// the center panel when the diagram level is a leaf. Like the
-// rest of this module, the widget uses plain callbacks, never
-// Qt signals, so no Q_OBJECT here and no moc step is needed.
+// the dock Log (design section 4). Issue location moved with
+// the Issues subwindow to IssuesView in U7: this widget keeps
+// no LocateIssue and no callbacks. The schematic is not a tab
+// here: it lives in the center panel when the diagram level is
+// a leaf. Like the rest of this module, the widget uses plain
+// callbacks, never Qt signals, so no Q_OBJECT here and no moc
+// step is needed.
 #ifndef EOS_UI_GUI_PANELS_VIEW_H_
 #define EOS_UI_GUI_PANELS_VIEW_H_
 
@@ -40,39 +41,10 @@ class PanelsView : public QTabWidget {
   // indexes are ignored.
   void ShowTab(int index);
 
-  // Locates an issue: the navigation (select the instance
-  // path, descend the diagram, refresh the schematic) is the
-  // session's generalized Locate since U2
-  // (SessionView::LocateInstance); this widget adds the
-  // offending gate's highlight in the center schematic when
-  // the level is a leaf, and runs the action callback
-  // (MainWindow::Refresh) so the window shows the new state.
-  // A path the hierarchy does not hold does nothing.
-  void LocateIssue(const std::string& path, const std::string& target);
-
-  // Called after an issue click or a schematic breadcrumb
-  // click changes the selection or the level, so the main
-  // window can refresh. Unset by default: without it the
-  // panels only update their models.
-  void SetActionCallback(std::function<void()> callback) {
-    on_action_ = std::move(callback);
-  }
-
-  // Called when an issue click should highlight a gate in the
-  // center schematic. Set by the main window to forward the
-  // target to the center view; unset by default, in which
-  // case LocateIssue only selects and descends.
-  void SetHighlightGateCallback(
-      std::function<void(const std::string&)> callback) {
-    on_highlight_gate_ = std::move(callback);
-  }
-
  private:
   SessionView& view_;
   QPlainTextEdit* clocks_ = nullptr;
   QPlainTextEdit* signoff_ = nullptr;
-  std::function<void()> on_action_;
-  std::function<void(const std::string&)> on_highlight_gate_;
 };
 
 }  // namespace eos::ui
