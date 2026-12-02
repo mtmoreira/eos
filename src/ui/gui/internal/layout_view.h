@@ -20,6 +20,14 @@
 // nets, view history and bookmarks, a minimap, hierarchy
 // depth control over GDS structures, and a probe list. All
 // tool state is widget-side: the palette model gains nothing.
+//
+// U6c adds the overlays on top of the U6b canvas: a
+// per-layer congestion tint with a legend and a per-layer
+// selector, DRC/LVS marker overlays from the signoff model
+// with click-to-select, honest empty-state slots for density,
+// IR drop, and antenna, and a compare panel (mode label,
+// loaded-databases strip, ECO diff empty state). All overlay
+// state is widget-side: the models gain nothing.
 #pragma once
 
 #include <QComboBox>
@@ -27,6 +35,7 @@
 #include <QGraphicsRectItem>
 #include <QGraphicsScene>
 #include <QGraphicsView>
+#include <QLabel>
 #include <QLineEdit>
 #include <QListWidget>
 #include <QMouseEvent>
@@ -63,6 +72,20 @@ struct LayoutProbeEntry {
   std::string net;     // net name for wire/via kinds
   std::string target;  // instance name, pin name, or structure name
   int index = -1;      // index into the model's vector, when any
+};
+
+// One congestion bin: one routing layer's measured demand
+// against capacity, as the route payload recorded it. The
+// ratio is usage/capacity (0 when the capacity is 0); the
+// overlay colors the bin by ratio. The route model carries
+// per-layer sums only (no per-gcell data exists anywhere in
+// EOS), so the overlay bins are per-layer by construction.
+struct LayoutCongestionBin {
+  std::string layer;
+  long long capacity = 0;
+  long long usage = 0;
+  long long overflow = 0;
+  double ratio = 0.0;
 };
 
 class LayoutView : public QWidget {
@@ -203,9 +226,64 @@ class LayoutView : public QWidget {
     layers_changed_callback_ = std::move(callback);
   }
 
+  // Congestion overlay: one bin per routing layer from the
+  // route model, in payload order. Empty when the route
+  // model is not loaded.
+  std::vector<LayoutCongestionBin> CongestionBins() const;
+  // The congestion layer currently tinting the canvas, or
+  // empty when the overlay is off. SetCongestionLayer
+  // returns false (nothing changed) for an unknown layer
+  // name; "" turns the overlay off.
+  const std::string& CongestionLayer() const {
+    return congestion_layer_;
+  }
+  bool SetCongestionLayer(const std::string& layer);
+  // The congestion legend for the overlay row: the selected
+  // layer's measured numbers, or the off state.
+  std::string CongestionLegendText() const;
+  // The density overlay slot: an honest empty state, since
+  // no engine computes window density in EOS.
+  std::string DensityText() const;
+  // The IR-drop overlay slot: an honest empty state, since
+  // no rail-analysis engine exists in EOS.
+  std::string IrText() const;
+  // The antenna overlay slot: the located antenna markers
+  // when the signoff payload carries an antenna family, else
+  // its honest empty state. The in-tree DRC never emits an
+  // antenna family, so real sessions read the empty state.
+  std::string AntennaText() const;
+  // The mode label: the canvas is always a read-only viewer
+  // (ruling Q3); "working copy" when a checkpoint exists to
+  // return to.
+  std::string ModeText() const;
+  // The loaded-databases strip: DEF by loaded state (no DEF
+  // path is recorded anywhere), GDS and SPEF by the paths
+  // their models record, Liberty by the route payload's
+  // corner name.
+  std::string DatabasesText() const;
+  // The ECO diff panel: an honest empty state, since a
+  // geometric diff needs two live databases and restore
+  // replaces the single live DB.
+  std::string EcoDiffText() const;
+  // The marker items currently on the canvas (DRC, LVS, and
+  // antenna markers together).
+  std::size_t MarkerItemCount() const;
+
   QGraphicsView* Minimap() const { return minimap_; }
   // The minimap's viewport indicator, in scene coordinates.
   QRectF MinimapViewportRect() const;
+
+  // U6c overlay state (widget-side, like the tools): the
+  // congestion layer tinting the canvas, or empty for off.
+  std::string congestion_layer_;
+  QComboBox* congestion_selector_ = nullptr;
+  QLabel* congestion_legend_ = nullptr;
+  QLabel* density_label_ = nullptr;
+  QLabel* ir_label_ = nullptr;
+  QLabel* antenna_label_ = nullptr;
+  QLabel* mode_label_ = nullptr;
+  QLabel* databases_label_ = nullptr;
+  QLabel* eco_diff_label_ = nullptr;
 
  protected:
   void resizeEvent(QResizeEvent* event) override;
@@ -232,6 +310,8 @@ class LayoutView : public QWidget {
                       const std::array<int, 4>* core = nullptr);
   void DrawRouted();
   void DrawGds();
+  void DrawMarkers();
+  void DrawCongestionTint();
   void DrawRulers();
   void DrawFlightLines();
   const LayoutLayerRow* RowFor(const std::string& group,
@@ -267,6 +347,16 @@ class LayoutView : public QWidget {
   void UpdateMinimap();
   void RefreshProbeList();
   void RefreshBookmarkCombo();
+  // Refreshes the congestion selector's layer list from the
+  // route model, preserving the selection; a selected layer
+  // that no longer exists turns the overlay off.
+  void RefreshCongestionSelector();
+  // Refreshes the overlay-row and compare-panel labels from
+  // the text accessors.
+  void RefreshOverlayLabels();
+  // The die rectangle the overlays tint and the markers
+  // frame against, or nullptr when no model carries one.
+  const std::array<int, 4>* OverlayDie() const;
   // The top structure's name from the GDS model, or empty
   // when the model names none.
   std::string TopStructureName() const;
