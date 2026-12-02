@@ -49,6 +49,7 @@ class PanelsView;
 class PhysicalView;
 class ReportsView;
 class SchematicView;
+class SessionStateView;
 class TimingPathsView;
 
 class MainWindow : public QMainWindow {
@@ -110,6 +111,11 @@ class MainWindow : public QMainWindow {
   // entry list, the Run button, and the entry text through
   // the real view.
   ReportsView* Reports() const;
+
+  // The Session subwindow (U9), for unit tests to drive the
+  // presence grid, the checkpoint buttons, and the ECO
+  // section through the real view.
+  SessionStateView* Session() const;
 
   // Records that the terminal stdin reached EOF (U6). A window
   // hidden with no terminal left cannot be reopened, so in that
@@ -180,10 +186,12 @@ class MainWindow : public QMainWindow {
   // real editor below; the Timing host retired in U5, replaced
   // by the Timing Paths view below; the Results and Opt log
   // hosts retired in U8, replaced by the Reports view below.
-  // The Session subwindow's transitional host: the checkpoint
-  // state and the stage-record presence lines, until U9 builds
-  // the real Session view.
-  QPlainTextEdit* session_host_ = nullptr;
+  // The Session subwindow's transitional host retired in U9,
+  // replaced by the real Session view below.
+  // The Session subwindow (GUI refactor U9): the project
+  // summary, the stage-record presence grid, the checkpoint
+  // state with save/restore, and the ECO closure record.
+  SessionStateView* session_view_ = nullptr;
   // The Reports subwindow (GUI refactor U8): the report
   // browser over the session's generated reports.
   ReportsView* reports_view_ = nullptr;

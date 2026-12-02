@@ -69,6 +69,7 @@
 #include "panel_text.h"
 #include "physical_view.h"
 #include "reports_view.h"
+#include "session_view.h"
 #include "layer_palette_view.h"
 #include "layout_view.h"
 #include "schematic_view.h"
@@ -151,6 +152,7 @@ using eos::ui::SchematicLevels;
 using eos::ui::SchematicModel;
 using eos::ui::SchematicNet;
 using eos::ui::SchematicPoint;
+using eos::ui::SessionStateView;
 using eos::ui::InspectorModel;
 using eos::ui::Selection;
 using eos::ui::SelectionModel;
@@ -10441,6 +10443,281 @@ TEST(ReportsView, MainWindowWiringShowsReportsTab) {
   EXPECT_EQ(reports->EntryText(0), RenderResultsText(view.Panels()));
   EXPECT_EQ(reports->EntryTitle(2), "Extraction");
   EXPECT_EQ(reports->EntryText(2), RenderExtractText(view.Extract()));
+}
+
+// U9: the Session subwindow replaces the transitional session host
+// with the project summary, the stage-record presence grid, the
+// checkpoint state with save/restore, and the ECO closure record.
+// The fixture registers every stage's summary command. Floorplan,
+// Place, and Signoff always answer: they are the checkpointed
+// records. The six later stages (CTS, Route, Extract, Finish,
+// GDS, ECO) answer from flags the test flips, so a restore can
+// return the grid to the checkpointed state the way a restored
+// database would: their summaries fail, and the refresh keeps
+// those models empty.
+struct SessionFixture {
+  CommandRegistry registry;
+  CommandContext context;
+  SessionView view;
+  bool floorplan_ok = true;
+  bool place_ok = true;
+  bool signoff_ok = true;
+  bool cts_ok = true;
+  bool route_ok = true;
+  bool extract_ok = true;
+  bool finish_ok = true;
+  bool gds_ok = true;
+  bool eco_ok = true;
+  SessionFixture() : view(registry, context) {
+    OutlineTestApp();
+    RegisterStatsCommand(registry, kStatsPayload, true);
+    RegisterSummaryCommand(registry, kSummaryPayload, true);
+    FillPanelsContext(context);
+    context.synth.filelist_path = "demo/clocked/filelist.f";
+    context.synth.filelist_files = {"clk_top.v", "clk_div.v"};
+    // The GDS refresh is keyed on the export record: without
+    // a written record it never dispatches, so the fixture
+    // records the export the GDS payload describes.
+    context.gds.written = true;
+    context.gds.path = "clk_top.gds";
+    context.gds.size_bytes = 4321;
+    context.project.scenarios.Create(
+        "func_tt", "func", "tt", eos::db::ParasiticsLevel::kEstimate);
+    RegisterCheckpointStubs(registry);
+    auto floorplan_summary = registry.Register(
+        "floorplan_summary", "floorplan_summary",
+        [this](CommandContext&, const std::vector<std::string>&) {
+          if (!floorplan_ok) {
+            return CommandResult::Fail(
+                eos::ui::Diag::kInvalidConfiguration, "no floorplan");
+          }
+          return CommandResult::Ok(kFloorplanPayload);
+        });
+    EXPECT_TRUE(floorplan_summary.ok());
+    auto place_summary = registry.Register(
+        "place_summary", "place_summary",
+        [this](CommandContext&, const std::vector<std::string>&) {
+          if (!place_ok) {
+            return CommandResult::Fail(
+                eos::ui::Diag::kInvalidConfiguration, "no placement");
+          }
+          return CommandResult::Ok(kPlacementPayload);
+        });
+    EXPECT_TRUE(place_summary.ok());
+    auto cts_summary = registry.Register(
+        "cts_summary", "cts_summary",
+        [this](CommandContext&, const std::vector<std::string>&) {
+          if (!cts_ok) {
+            return CommandResult::Fail(
+                eos::ui::Diag::kInvalidConfiguration, "no cts run");
+          }
+          return CommandResult::Ok(kCtsSummaryPayload);
+        });
+    EXPECT_TRUE(cts_summary.ok());
+    auto route_summary = registry.Register(
+        "route_summary", "route_summary",
+        [this](CommandContext&, const std::vector<std::string>&) {
+          if (!route_ok) {
+            return CommandResult::Fail(
+                eos::ui::Diag::kInvalidConfiguration, "no route run");
+          }
+          return CommandResult::Ok(kRouteSummaryPayload);
+        });
+    EXPECT_TRUE(route_summary.ok());
+    auto extract_summary = registry.Register(
+        "extract_summary", "extract_summary",
+        [this](CommandContext&, const std::vector<std::string>&) {
+          if (!extract_ok) {
+            return CommandResult::Fail(
+                eos::ui::Diag::kInvalidConfiguration, "no extract run");
+          }
+          return CommandResult::Ok(kExtractSummaryPayload);
+        });
+    EXPECT_TRUE(extract_summary.ok());
+    auto finish_summary = registry.Register(
+        "finish_summary", "finish_summary",
+        [this](CommandContext&, const std::vector<std::string>&) {
+          if (!finish_ok) {
+            return CommandResult::Fail(
+                eos::ui::Diag::kInvalidConfiguration, "no finish run");
+          }
+          return CommandResult::Ok(kFinishSummaryPayload);
+        });
+    EXPECT_TRUE(finish_summary.ok());
+    auto gds_summary = registry.Register(
+        "gds_summary", "gds_summary",
+        [this](CommandContext&, const std::vector<std::string>&) {
+          if (!gds_ok) {
+            return CommandResult::Fail(
+                eos::ui::Diag::kInvalidConfiguration, "no gds export");
+          }
+          return CommandResult::Ok(kGdsSummaryPayload);
+        });
+    EXPECT_TRUE(gds_summary.ok());
+    auto eco_summary = registry.Register(
+        "eco_summary", "eco_summary",
+        [this](CommandContext&, const std::vector<std::string>&) {
+          if (!eco_ok) {
+            return CommandResult::Fail(
+                eos::ui::Diag::kInvalidConfiguration, "no eco run");
+          }
+          return CommandResult::Ok(kEcoSummaryPayload);
+        });
+    EXPECT_TRUE(eco_summary.ok());
+    auto signoff_summary = registry.Register(
+        "signoff_summary", "signoff_summary",
+        [this](CommandContext&, const std::vector<std::string>&) {
+          if (!signoff_ok) {
+            return CommandResult::Fail(
+                eos::ui::Diag::kInvalidConfiguration,
+                "no signoff verdicts");
+          }
+          return CommandResult::Ok(kSignoffPayload);
+        });
+    EXPECT_TRUE(signoff_summary.ok());
+  }
+
+  // Runs every stage refresh, so the session holds the full
+  // demo sequence's records.
+  void RefreshAll() {
+    view.RefreshPanels();
+    view.RefreshFloorplan();
+    view.RefreshPlacement();
+    view.RefreshCts();
+    view.RefreshRoute();
+    view.RefreshExtract();
+    view.RefreshFinish();
+    view.RefreshGds();
+    view.RefreshEco();
+    view.RefreshSignoff();
+  }
+};
+
+TEST(SessionStateView, GridShowsAllTwelveRecordsAfterFullSequence) {
+  SessionFixture fixture;
+  fixture.RefreshAll();
+  SessionStateView session(fixture.view);
+  session.Refresh();
+  // Twelve step records, in the stepper's order, plus the
+  // Signoff record the transitional host showed.
+  ASSERT_EQ(session.RecordCount(), 13);
+  const char* names[13] = {"Read",       "Elaborate", "Generic synth",
+                           "Synthesis",  "Floorplan", "Place",
+                           "CTS",        "Route",     "Extract",
+                           "Finish",     "GDS export", "ECO",
+                           "Signoff"};
+  for (int i = 0; i < 13; ++i) {
+    EXPECT_EQ(session.RecordName(i), names[i]);
+    EXPECT_EQ(session.RecordState(i), "recorded");
+  }
+  EXPECT_NE(session.ProjectText().find("Top: optloop"),
+            std::string::npos);
+  EXPECT_NE(session.ProjectText().find(
+                "Filelist: demo/clocked/filelist.f (2 files)"),
+            std::string::npos);
+  EXPECT_NE(session.ProjectText().find("func_tt (func/tt/estimate)"),
+            std::string::npos);
+  EXPECT_EQ(session.CheckpointText(), "Checkpoint: none");
+  // The ECO section is EcoModel's render, the same text the
+  // Timing Paths tab shows.
+  EXPECT_EQ(session.EcoText(), RenderEcoText(fixture.view.Eco()));
+  EXPECT_NE(session.EcoText().find("ECO (timing closure):"),
+            std::string::npos);
+  EXPECT_NE(session.EcoText().find("closed, iterations 1 of 5"),
+            std::string::npos);
+}
+
+TEST(SessionStateView, RestoreReturnsGridToCheckpointedState) {
+  SessionFixture fixture;
+  // Checkpointed state: the four synth rows plus Floorplan,
+  // Place, and Signoff. The six later stages have not run.
+  fixture.view.RefreshPanels();
+  fixture.view.RefreshFloorplan();
+  fixture.view.RefreshPlacement();
+  fixture.view.RefreshSignoff();
+  SessionStateView session(fixture.view);
+  session.Refresh();
+  ASSERT_EQ(session.RecordCount(), 13);
+  EXPECT_EQ(session.RecordState(4), "recorded");      // Floorplan
+  EXPECT_EQ(session.RecordState(5), "recorded");      // Place
+  EXPECT_EQ(session.RecordState(6), "not recorded");  // CTS
+  EXPECT_EQ(session.RecordState(12), "recorded");     // Signoff
+  ASSERT_TRUE(session.SaveCheckpoint("/tmp/u9.ckpt"));
+  EXPECT_EQ(session.CheckpointText(), "Checkpoint: /tmp/u9.ckpt");
+  EXPECT_EQ(fixture.view.CheckpointName(), "/tmp/u9.ckpt");
+  // More work happens after the checkpoint: the six later
+  // stages run, and the grid shows all twelve records.
+  fixture.view.RefreshCts();
+  fixture.view.RefreshRoute();
+  fixture.view.RefreshExtract();
+  fixture.view.RefreshFinish();
+  fixture.view.RefreshGds();
+  fixture.view.RefreshEco();
+  session.Refresh();
+  for (int i = 0; i < 13; ++i) {
+    EXPECT_EQ(session.RecordState(i), "recorded");
+  }
+  // Restore: the restored database lacks the six later
+  // records, so their summaries fail from here on. A full
+  // window refresh re-queries every stage, and the grid
+  // returns to the checkpointed state. Signoff stays
+  // recorded: restore deliberately does not clear it (it
+  // renders recorded verdicts), and it was loaded at the
+  // checkpoint, so it agrees with the checkpointed state.
+  fixture.cts_ok = false;
+  fixture.route_ok = false;
+  fixture.extract_ok = false;
+  fixture.finish_ok = false;
+  fixture.gds_ok = false;
+  fixture.eco_ok = false;
+  ASSERT_TRUE(session.RestoreCheckpoint("/tmp/u9.ckpt"));
+  EXPECT_EQ(session.CheckpointText(), "Checkpoint: /tmp/u9.ckpt");
+  MainWindow window(fixture.view);
+  window.Refresh();
+  SessionStateView* restored = window.Session();
+  ASSERT_NE(restored, nullptr);
+  ASSERT_EQ(restored->RecordCount(), 13);
+  const char* states[13] = {"recorded",     "recorded", "recorded",
+                            "recorded",     "recorded", "recorded",
+                            "not recorded", "not recorded",
+                            "not recorded", "not recorded",
+                            "not recorded", "not recorded",
+                            "recorded"};
+  for (int i = 0; i < 13; ++i) {
+    EXPECT_EQ(restored->RecordState(i), states[i]);
+  }
+}
+
+TEST(SessionStateView, MainWindowWiringShowsSessionTab) {
+  SessionFixture fixture;
+  fixture.RefreshAll();
+  MainWindow window(fixture.view);
+  window.Refresh();
+  SessionStateView* session = window.Session();
+  ASSERT_NE(session, nullptr);
+  ASSERT_EQ(session->RecordCount(), 13);
+  for (int i = 0; i < 13; ++i) {
+    EXPECT_EQ(session->RecordState(i), "recorded");
+  }
+  EXPECT_EQ(session->EcoText(), RenderEcoText(fixture.view.Eco()));
+}
+
+TEST(SessionStateView, EmptySessionShowsNotRecordedAndEcoEmptyState) {
+  OutlineTestApp();
+  CommandRegistry registry;
+  CommandContext context;
+  SessionView view(registry, context);
+  SessionStateView session(view);
+  ASSERT_EQ(session.RecordCount(), 13);
+  for (int i = 0; i < 13; ++i) {
+    EXPECT_EQ(session.RecordState(i), "not recorded");
+  }
+  EXPECT_EQ(session.CheckpointText(), "Checkpoint: none");
+  EXPECT_NE(session.ProjectText().find("Top: (none)"),
+            std::string::npos);
+  EXPECT_NE(session.ProjectText().find("Scenarios: (none)"),
+            std::string::npos);
+  EXPECT_NE(session.EcoText().find("not run yet"), std::string::npos);
 }
 
 #endif  // EOS_GUI_HAVE_QT6
