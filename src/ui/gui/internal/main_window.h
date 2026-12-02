@@ -47,6 +47,7 @@ class HierarchyBrowser;
 class IssuesView;
 class PanelsView;
 class PhysicalView;
+class ReportsView;
 class SchematicView;
 class TimingPathsView;
 
@@ -104,6 +105,11 @@ class MainWindow : public QMainWindow {
   // The Issues subwindow (U7), for unit tests to drive the
   // table, filter, and locate buttons through the real view.
   IssuesView* Issues() const;
+
+  // The Reports subwindow (U8), for unit tests to drive the
+  // entry list, the Run button, and the entry text through
+  // the real view.
+  ReportsView* Reports() const;
 
   // Records that the terminal stdin reached EOF (U6). A window
   // hidden with no terminal left cannot be reopened, so in that
@@ -172,9 +178,15 @@ class MainWindow : public QMainWindow {
   // renderings in their new homes, replaced unit by unit. The
   // Code Editor's Sources host retired in U3, replaced by the
   // real editor below; the Timing host retired in U5, replaced
-  // by the Timing Paths view below.
-  QPlainTextEdit* results_host_ = nullptr;
-  QPlainTextEdit* optlog_host_ = nullptr;
+  // by the Timing Paths view below; the Results and Opt log
+  // hosts retired in U8, replaced by the Reports view below.
+  // The Session subwindow's transitional host: the checkpoint
+  // state and the stage-record presence lines, until U9 builds
+  // the real Session view.
+  QPlainTextEdit* session_host_ = nullptr;
+  // The Reports subwindow (GUI refactor U8): the report
+  // browser over the session's generated reports.
+  ReportsView* reports_view_ = nullptr;
   // The Code Editor subwindow (GUI refactor U3).
   CodeEditorView* code_editor_view_ = nullptr;
   // The Timing Paths subwindow (GUI refactor U5).
@@ -183,10 +195,6 @@ class MainWindow : public QMainWindow {
   // elaboration, DRC, and LVS list. It replaced the
   // transitional header-and-table host in U7.
   IssuesView* issues_view_ = nullptr;
-  // The Session subwindow's transitional host: the checkpoint
-  // state and the stage-record presence lines, until U9 builds
-  // the real Session view.
-  QPlainTextEdit* session_host_ = nullptr;
   QPlainTextEdit* inspector_ = nullptr;
   QLabel* status_label_ = nullptr;
   QAction* toggle_rail_action_ = nullptr;

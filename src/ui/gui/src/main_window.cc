@@ -40,9 +40,9 @@
 #include "find_dialog.h"
 #include "hierarchy_browser.h"
 #include "issues_view.h"
-#include "panel_text.h"
 #include "panels_view.h"
 #include "physical_view.h"
+#include "reports_view.h"
 #include "schematic_view.h"
 #include "timing_paths_view.h"
 
@@ -307,17 +307,15 @@ MainWindow::MainWindow(SessionView& view, QWidget* parent)
     Refresh();
   });
   subwindows_->addTab(issues_view_, "Issues");
-  // Reports tab: the transitional Results and Opt log hosts
-  // in a vertical splitter, until U8 restructures them as
-  // report entries.
-  auto* reports_split = new QSplitter(Qt::Vertical, subwindows_);
-  results_host_ = new QPlainTextEdit(reports_split);
-  results_host_->setReadOnly(true);
-  optlog_host_ = new QPlainTextEdit(reports_split);
-  optlog_host_->setReadOnly(true);
-  reports_split->addWidget(results_host_);
-  reports_split->addWidget(optlog_host_);
-  subwindows_->addTab(reports_split, "Reports");
+  // Reports tab: the report browser (GUI refactor U8) over
+  // the session's generated reports: the Synthesis results,
+  // the Opt log, and the Extraction section as report
+  // entries, the on-demand report commands, and the report
+  // registry's bindings with their stale status. It replaced
+  // the transitional Results and Opt log hosts in U8.
+  reports_view_ = new ReportsView(view_, subwindows_);
+  reports_view_->SetActionCallback([this]() { Refresh(); });
+  subwindows_->addTab(reports_view_, "Reports");
   // Session tab: the transitional session host until U9.
   session_host_ = new QPlainTextEdit(subwindows_);
   session_host_->setReadOnly(true);
@@ -582,6 +580,8 @@ PhysicalView* MainWindow::Physical() const { return physical_view_; }
 
 IssuesView* MainWindow::Issues() const { return issues_view_; }
 
+ReportsView* MainWindow::Reports() const { return reports_view_; }
+
 int MainWindow::CurrentRightTab() const {
   return panels_->currentIndex();
 }
@@ -758,6 +758,7 @@ void MainWindow::Refresh() {
   panels_->Refresh();
   RefreshSteps();
   issues_view_->Refresh();
+  reports_view_->Refresh();
   subwindows_->setTabText(
       kIssuesTab, QString::fromStdString(issues_view_->TabText()));
   RefreshHosts();
@@ -783,11 +784,6 @@ void MainWindow::RefreshSteps() {
 }
 
 void MainWindow::RefreshHosts() {
-  const PanelsModel& panels = view_.Panels();
-  results_host_->setPlainText(
-      QString::fromStdString(RenderResultsText(panels)));
-  optlog_host_->setPlainText(
-      QString::fromStdString(RenderOptLogText(panels)));
   session_host_->setPlainText(
       QString::fromStdString(RenderSessionHost(view_)));
   inspector_->setPlainText(

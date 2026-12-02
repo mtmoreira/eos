@@ -113,8 +113,8 @@ class TimingPathsView : public QWidget {
   bool LocateStartpointEnabled() const;
   void LocateEndpoint();
   void LocateStartpoint();
-  // The Extraction + ECO text below the table.
-  std::string ExtractEcoText() const;
+  // The ECO text below the table.
+  std::string EcoText() const;
 
  private:
   // The five worst paths across scenes and checks, worst
@@ -139,7 +139,7 @@ class TimingPathsView : public QWidget {
   SlackGaugeWidget* gauge_ = nullptr;
   QPushButton* locate_endpoint_ = nullptr;
   QPushButton* locate_startpoint_ = nullptr;
-  QPlainTextEdit* extract_eco_ = nullptr;
+  QPlainTextEdit* eco_ = nullptr;
   int selected_row_ = -1;
   bool refreshing_ = false;
 };
