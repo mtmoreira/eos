@@ -321,12 +321,15 @@ The F5 sequence (`flow-demo.tcl` in this directory) runs
 `place`, then `cts -clock clk` and `cts -clock div_q`, in
 one session. Measured payloads:
 
-- `place`: `placed=168 total=168 hpwl=3965890 overlaps=0`,
+- `place`: `placed=168 total=168 hpwl=4044460 overlaps=0`,
   with the STA leg reporting `sta_slack_ns=unavailable` for
   the reason below. (The F5 record was `hpwl=4078316`; the
   F6 pin snap moved the top-level pin centers to the
-  manufacturing grid, which moved the HPWL. The CTS counts
-  below are unchanged.)
+  manufacturing grid, which moved the HPWL, and the Yosys
+  ordering unit's determinism fix moved it again to the
+  value above: synthesis output is now independent of
+  process history, and the placement follows the new
+  canonical output. The CTS counts below are unchanged.)
 - `cts -clock clk`: `roots=1 buffers=3 sinks=23 subnets=3`,
   characterization, root, and sink buffers all
   EM_CLKBUF_X1, inferred from the mock Liberty with no
@@ -380,17 +383,17 @@ already-buffered net) and leaves the record unchanged.
 The F6 sequence continues the F5 one with `route`, then
 `route_summary`, in the same session. Measured payloads:
 
-- `route`: `routed=185 total=185 guides=520 overflow=0
+- `route`: `routed=185 total=185 guides=541 overflow=0
   violations=0 detailed_iterations=2 detailed_bound=64
   stopped_at_bound=false liberty_corner=tt
   die=0,0,86000,86000 core=0,0,86000,83200`, with the STA
   leg reporting the same unavailable statement as place
   and CTS (the SDC pin-resolution gap, not a routing
   outcome). Per-layer congestion: em1 capacity=1720
-  usage=155, em2 capacity=424 usage=109, em3 through em10
+  usage=146, em2 capacity=424 usage=125, em3 through em10
   usage=0. All 185 nets routed, none unwired.
 - `route_summary`: the header above, one `layer` line per
-  layer in order, then 1326 `wire` lines and 987 `via`
+  layer in order, then 1465 `wire` lines and 1018 `via`
   lines covering all 185 nets (`clk` and `div_q` both
   wired, on em1, em2, and em3), no `unwired` lines, and
   the STA note verbatim. A second `route` in the same
@@ -426,8 +429,8 @@ the same layer table as the mock library; its values are
 invented for the mock stack (see the mock README).
 Measured payloads:
 
-- `extract_parasitics`: `nets=185 rsegs=2486
-  cap_nodes=2486 cc_segs=1786`, every routed net
+- `extract_parasitics`: `nets=185 rsegs=2670
+  cap_nodes=2670 cc_segs=2036`, every routed net
   extracted, and the post-route STA leg over the routed
   database reporting `scene=func_tt
   worst_slack_ns=3.292352835`, the same finite slack the
@@ -435,23 +438,23 @@ Measured payloads:
   `write_def` is what lets the analysis resolve
   `[get_pins u_div/q]` in this session).
 - `extract_summary` before the extracted run: the
-  header (`extract nets=185 rsegs=2486 cap_nodes=2486
-  cc_segs=1786 spef=clk_top.spef model=<the rules
+  header (`extract nets=185 rsegs=2670 cap_nodes=2670
+  cc_segs=2036 spef=clk_top.spef model=<the rules
   path>`) and the one slack line above, no comparison
   yet.
 - The extracted `run_timing` analyzes both scenes
   (`scenes=2`): the estimated scene's measured values
   are unchanged, and the extracted scene reports worst
-  slack 3.134516868 ns and worst hold slack
-  0.1716079501 ns.
+  slack 3.112585967 ns and worst hold slack
+  0.1720243253 ns.
 - `extract_summary` after it gains the comparison line:
   `compare mode=func corner=tt estimate_scene=func_tt
   extracted_scene=func_tt_ext
   estimated_worst_slack_ns=3.292352835
-  extracted_worst_slack_ns=3.134516868
+  extracted_worst_slack_ns=3.112585967
   estimated_worst_hold_slack_ns=0.1642400105
-  extracted_worst_hold_slack_ns=0.1716079501`.
-  Extraction moves the worst slack by about 0.16 ns on
+  extracted_worst_hold_slack_ns=0.1720243253`.
+  Extraction moves the worst slack by about 0.18 ns on
   this design; that is the point of the comparison, and
   it is an extracted estimate on a mock stack, not a
   signoff number.
@@ -468,10 +471,17 @@ and restores it after the SPEF is written, so the
 session database keeps the routed wires the router
 wrote and the stages after extraction (finish, GDS
 export, any later DRC or LVS run) read routed geometry.
-Every number in this section is unchanged by the
+Every number in this section was unchanged by the
 preservation: the extract payload and the extracted
-slacks above are F7's values exactly, and the written
-SPEF is byte-identical to the pre-fix file.
+slacks were F7's values exactly, and the written
+SPEF was byte-identical to the pre-fix file. The
+Yosys ordering unit's determinism fix later moved
+this section's payload and slacks to the values
+recorded above (see the determinism re-measure note
+in the finish section below); the preservation
+property itself is unchanged, and the registry
+suite's wire-preservation test passes in the shared
+process.
 
 In the GUI, the Extract stage button runs the same
 command and lands on the Timing tab, whose Extraction
@@ -494,25 +504,27 @@ tiles any row gap the placed design leaves.
   total at one filler per site.
 - `finish_summary`: the same four values under the
   `finish` lead word, read from the finish record.
-- `write_gds clk_top.gds`: `size=280972 instances=1259
+- `write_gds clk_top.gds`: `size=292728 instances=1259
   structures=21`. The instance count is the 174 design
   instances (168 placed plus 6 CTS buffers) plus the
   1085 fillers; the structure count is the top plus the
   20 masters those instances use.
 - `gds_summary`: the header agrees with the export
-  payload (`gds path=clk_top.gds size=280972
+  payload (`gds path=clk_top.gds size=292728
   instances=1259 structures=21 library=eos
   dbu_per_micron=2000`, the last from the file's own
   UNITS and the mock tech's 2000 DBU per micron). The
   top structure line reads `structure name=clk_top
-  top=1 boundaries=2976 paths=1326 srefs=1259`, and the
-  layer census is `via1 boundaries=2039 paths=455`,
-  `em2 boundaries=987 paths=865`, `via2 boundaries=8
-  paths=0`, `em3 boundaries=8 paths=6`. The 987 em2
-  boundaries are the routed vias' boxes on that layer;
-  with this unit's writer fix, every via boundary in
-  the file is centered at its via point (before the
-  fix, all of them were emitted at the layout origin).
+  top=1 boundaries=3072 paths=1465 srefs=1259`, and the
+  layer census is `via1 boundaries=2096 paths=501`,
+  `em2 boundaries=1016 paths=958`, `via2 boundaries=10
+  paths=0`, `em3 boundaries=12 paths=5`,
+  `via3 boundaries=2 paths=0`, `em4 boundaries=2
+  paths=1`. The top structure's 1465 paths are the
+  route record's own wire count; with this unit's
+  writer fix, every via boundary in the file is
+  centered at its via point (before the fix, all of
+  them were emitted at the layout origin).
 
 The size and census above were re-measured in the
 extract-fix unit and supersede the F8 values (233416
@@ -522,11 +534,33 @@ not the routed wires, because extraction replaced every
 routed net's wire stream in place before finish and
 export ran; with wire preservation in the extract
 runner, the exported paths are TritonRoute's wires, and
-the top structure's 1326 paths are the route record's
-own wire count. No other number in this section moved:
-the filler count, the instance and structure counts,
-and every earlier stage's payload are as F8 measured
-them.
+the top structure's paths are the route record's
+own wire count. At that unit, no other number in this
+section moved: the filler count, the instance and
+structure counts, and every earlier stage's payload
+were as F8 measured them.
+
+Determinism re-measure (Yosys ordering unit): synthesis
+output no longer depends on process history (the
+vendored kernel's IdString comparators order by name,
+and the synthesis facade raises the process-global
+autoidx counter to a canonical grid before each
+synthesis), so the whole chain was re-run fresh and
+every moved number re-recorded with that cause. The
+census is identical (168 cells, `EM_DFFR_X1:31`); the
+placement moved (hpwl 3965890 to 4044460), the route
+followed (guides 520 to 541; 1465 wire lines and 1018
+via lines in the summary), the extract payload and
+extracted slacks moved (2486/2486/1786 to
+2670/2670/2036; worst slack 3.134516868 to 3.112585967
+ns, hold 0.1716079501 to 0.1720243253 ns), and the
+export size above is the new value (280972 to 292728
+bytes). The estimated slacks, the filler count, and
+the instance and structure counts did not move. Judged
+under the unit's re-baselining rule: identical census
+plus convergence (routed 185/185, violations 0,
+detailed_iterations 2, ECO closed with no edits, LVS
+mismatches 0).
 
 In the GUI, the Finish stage button runs `finish` and
 lands on the GDS canvas, the sixth center page, which
@@ -623,7 +657,8 @@ overlap only; an edge abutment counts only between wire
 shapes, and between pin and wire shapes. Without it the
 routed design reported 2 shorts from adjacent instances'
 pin rects abutting edge to edge. This run routed with
-520 guides and 987 vias, the local canonical outcome;
+541 guides and 1018 vias, the local canonical outcome
+under the Yosys ordering unit's determinism fix;
 the route outcome varies slightly between processes, but
 the LVS verdict is judged within the session it runs in,
 so the clean verdict does not depend on which valid

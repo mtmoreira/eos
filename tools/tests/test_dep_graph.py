@@ -330,7 +330,15 @@ def test_real_repo_check_passes_and_rules_hold():
     # entry.
     # F13 adds pv.lvs and ui.registry.lvs.end_to_end, the 92nd
     # and 93rd ctest entries.
-    assert len(all_tests) == 93
+    # The Yosys ordering unit retires the twenty per-test
+    # ui.registry entries F6, F7, the extract-fix unit, F8,
+    # F11, F9, and F13 split out (route.*, extract.*,
+    # finish.*, restore.records, eco.end_to_end,
+    # lvs.end_to_end): the determinism fix makes the clocked
+    # chain history-independent, so the tests run in the
+    # shared ui.registry process again and the count falls
+    # by 20, to 73.
+    assert len(all_tests) == 73
     # Foundation rule on the real repo: a change to an L0 module
     # selects the whole suite.
     result = run_script(REPO, "select", "--graph", str(graph_path),

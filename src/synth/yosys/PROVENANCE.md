@@ -88,7 +88,63 @@ source is edited to find them.
 
 ## Local patches
 
-Patch count: 0. No upstream source file is modified.
+Patch count: 1. One upstream source file is modified, in
+two places, both in `src/kernel/rtlil.h`:
+
+1. `IdString::operator<` compares by name
+   (`lt_by_name(rhs)`, upstream's own segment-wise name
+   ordering, the one `sort_by_name_str` and
+   `sort_by_id_str` in the same header already use)
+   instead of by pool index (`index_ < rhs.index_`, the
+   index in the process-global interning pool). One line.
+   Every ordered container keyed on IdString
+   (std::map/std::set across the kernel and passes, and
+   SigBit ordering, which compares wire names through
+   this operator) iterated in interning order, so a
+   design's synthesis output depended on what the
+   process had interned before: the same design
+   synthesized twice in one process, or after another
+   design, produced a different netlist (measured: the
+   clocked demo's generic Verilog flips under a single
+   prior read_verilog + elaborate). By-name order is a
+   function of the design alone. Equality and hashing
+   stay index-based; only iteration and visit order
+   change.
+2. `IdString::compare_ptr_by_name` compares the
+   pointed-to objects' names by name
+   (`a->name.lt_by_name(b->name)`) instead of through
+   the pool-index `operator<`. One line. The comparator
+   exists, by its own header comment, for sets whose
+   order influences an algorithm; it drives the cell
+   visit order of the TopoSort instantiations that use
+   it (opt_expr, techmap, flatten, glift,
+   opt_balance_tree, hierarchy, share, wreduce, the
+   cxxrtl backend, and every other user). With patch 1
+   in place the two definitions coincide; both are
+   recorded because both are deliberate deviations
+   from the pristine import.
+
+Together the two hunks are the Yosys ordering unit's
+vendored patch set for component P (pool order) of the
+history dependence isolated in the unit's proposal
+(section 12): they eliminate every pool-index-ordered
+iteration the isolation measured. The second component,
+C (the process-global autoidx counter's value at
+synthesis start, baked into aigmap's $auto$ names and
+the abc pass's per-module map_autoidx integer), is not
+a vendored patch: it is canonicalized in EOS's own
+facade code (src/yosys_facade.cc, AigMap raises the
+counter to a canonical grid value, raise-only), which
+is EOS-authored and recorded here only for completeness
+of the unit's record. The comparator patch was approved
+as the first recorded patch to vendored Yosys
+(2026-11-18) under the grt PATCHES.md precedent; the
+operator< shape and the raise-to-grid canonicalization
+were ruled on 2026-11-27 after the isolation report.
+Determinism is proven by the SynthDeterminism probes in
+the registry test suite, which stay as permanent
+regression tests. Every other imported file remains
+byte-identical to the pristine v0.70 checkout.
 
 Build-level accommodations, recorded here instead of as patches:
 

@@ -432,6 +432,13 @@ class YosysEngine {
   // sequential, only in the simple form. Fails with
   // kInvalidArgument when a pass rejects the design, and with
   // kInvalidState when the engine does not own the session.
+  // AigMap is the entry point of every synthesis run (both
+  // synth_generic and synth_map call it first), so it first
+  // raises the process-global autoidx counter to the
+  // canonical grid value (raise-only; see the implementation
+  // note): the counter's value would otherwise be baked
+  // into the run's $auto$ and $abc$ names and make the
+  // output depend on the process's prior history.
   Status AigMap();
 
   // Maps the live design's fine flip-flops and latches onto
