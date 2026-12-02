@@ -268,6 +268,33 @@ const char kSignoffLvsIntreePayload[] =
     "lvs_mismatch kind=short net=n_a other_net=n_b layer=em2 "
     "bbox=500,600,500,700\n";
 
+// Both engines in-tree: the shape the producer actually emits
+// for a session that ran drc_run and lvs_run (the demo runs
+// lvs_run last). Both source keys are present and the in-tree
+// LVS adds its three count keys, so the header carries 16 keys:
+// the shape the 15-key header cap used to reject outright,
+// leaving the Signoff panel with no verdicts on every real
+// post-lvs_run session.
+const char kSignoffBothIntreePayload[] =
+    "signoff drc=fail lvs=fail antenna=pass stale=0 "
+    "drc_source=intree drc_categories=2 drc_violations=1 "
+    "lvs_source=intree lvs_nets_compared=185 "
+    "lvs_pins_compared=612 lvs_mismatches=2 "
+    "antenna_net_violations=0 antenna_pin_violations=0 "
+    "pv_report=docs/gcd-pv-results.md lvs_report=docs/gcd-lvs-magic.md "
+    "fingerprint=0123456789abcdef\n"
+    "drc family=metal1.width categories=1 violations=1\n"
+    "drc family=metal1.spacing categories=1 violations=0\n"
+    "drc_violation check=metal1.width layer=metal1 net=n_mid "
+    "detail=width=30 bbox=2985,6900,3015,7100\n"
+    "lvs_check kind=open mismatches=1\n"
+    "lvs_check kind=short mismatches=1\n"
+    "lvs_check kind=floating mismatches=0\n"
+    "lvs_mismatch kind=open net=n_mid pin=u_cnt/_800_:CK "
+    "bbox=100,200,300,400\n"
+    "lvs_mismatch kind=short net=n_a other_net=n_b layer=em2 "
+    "bbox=500,600,500,700\n";
+
 void RegisterSignoffCommand(CommandRegistry& registry,
                             const std::string& payload, bool ok,
                             int* calls = nullptr) {
@@ -5962,6 +5989,53 @@ TEST(SignoffModel, ParsesIntreeLvsPayload) {
   // DRC still comes from the external report.
   EXPECT_EQ(model.DrcSource(), "report");
   EXPECT_TRUE(model.DrcPass());
+}
+
+// Both engines in-tree: the producer's real post-lvs_run shape
+// (16 header keys) parses and yields both the DRC rows and the
+// LVS rows. Regression for the 15-key header cap, which rejected
+// this payload and left the model unloaded.
+TEST(SignoffModel, ParsesBothIntreePayload) {
+  SignoffModel model;
+  ASSERT_TRUE(model.LoadPayload(kSignoffBothIntreePayload));
+  EXPECT_TRUE(model.Loaded());
+  EXPECT_FALSE(model.DrcPass());
+  EXPECT_FALSE(model.LvsPass());
+  EXPECT_TRUE(model.AntennaPass());
+  // DRC rows from the in-tree engine.
+  EXPECT_EQ(model.DrcSource(), "intree");
+  EXPECT_EQ(model.DrcCategories(), 2u);
+  EXPECT_EQ(model.DrcViolations(), 1u);
+  ASSERT_EQ(model.DrcFamilies().size(), 2u);
+  EXPECT_EQ(model.DrcFamilies()[0].family, "metal1.width");
+  EXPECT_EQ(model.DrcFamilies()[0].violations, 1u);
+  EXPECT_EQ(model.DrcFamilies()[1].family, "metal1.spacing");
+  EXPECT_EQ(model.DrcFamilies()[1].violations, 0u);
+  ASSERT_EQ(model.DrcViolationList().size(), 1u);
+  EXPECT_EQ(model.DrcViolationList()[0].check, "metal1.width");
+  EXPECT_EQ(model.DrcViolationList()[0].x1, 2985);
+  EXPECT_EQ(model.DrcViolationList()[0].y1, 6900);
+  EXPECT_EQ(model.DrcViolationList()[0].x2, 3015);
+  EXPECT_EQ(model.DrcViolationList()[0].y2, 7100);
+  // LVS rows from the in-tree engine.
+  EXPECT_EQ(model.LvsSource(), "intree");
+  EXPECT_EQ(model.LvsNetsCompared(), 185u);
+  EXPECT_EQ(model.LvsPinsCompared(), 612u);
+  EXPECT_EQ(model.LvsMismatches(), 2u);
+  EXPECT_EQ(model.LvsKindCount("open"), 1u);
+  EXPECT_EQ(model.LvsKindCount("short"), 1u);
+  EXPECT_EQ(model.LvsKindCount("floating"), 0u);
+  ASSERT_EQ(model.LvsMismatchList().size(), 2u);
+  EXPECT_EQ(model.LvsMismatchList()[0].kind, "open");
+  EXPECT_EQ(model.LvsMismatchList()[0].x1, 100);
+  EXPECT_EQ(model.LvsMismatchList()[0].y1, 200);
+  EXPECT_EQ(model.LvsMismatchList()[0].x2, 300);
+  EXPECT_EQ(model.LvsMismatchList()[0].y2, 400);
+  EXPECT_EQ(model.LvsMismatchList()[1].kind, "short");
+  EXPECT_EQ(model.LvsMismatchList()[1].x1, 500);
+  EXPECT_EQ(model.LvsMismatchList()[1].y1, 600);
+  EXPECT_EQ(model.LvsMismatchList()[1].x2, 500);
+  EXPECT_EQ(model.LvsMismatchList()[1].y2, 700);
 }
 
 // F13 LVS engine: malformed in-tree LVS payloads are
