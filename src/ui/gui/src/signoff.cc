@@ -165,7 +165,7 @@ bool SignoffModel::LoadPayload(const std::string& payload) {
   // in-tree LVS source adds exactly three count keys
   // (lvs_nets_compared, lvs_pins_compared, lvs_mismatches);
   // a report LVS source carries none of them.
-  if (header.size() < 11 || header.size() > 15) {
+  if (header.size() < 11 || header.size() > 16) {
     return false;
   }
   std::string drc_source = "report";
