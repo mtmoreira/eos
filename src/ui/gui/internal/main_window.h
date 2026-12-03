@@ -5,18 +5,21 @@
 // Qt signals: no Q_OBJECT here, so no moc step is needed.
 //
 // The frame (GUI refactor U1, design sections 2.1 and 4): a menu
-// bar (File, Edit, View, Window); the twelve-step stepper row
-// retained above the center until U10 folds it into the
-// Analysis Summary checklist; a middle splitter with the
+// bar (File, Edit, View, Window); a middle splitter with the
 // hierarchy browser as the permanent left rail, the seven
 // subwindow tabs in the center (Code Editor, Schematic, Layout,
 // Timing Paths, Issues, Reports, Session), and the transitional
-// right column (PanelsView's Clocks and Signoff tabs, deleted
-// with PanelsView in U11); a bottom dock with Console, Log, and
-// Inspector tabs; and a status bar. The pre-U1 stage bar is
-// retired: its navigation is subsumed by dispatch-driven
-// auto-navigation to the subwindow tabs, and its enablement
-// facts survive as the SessionView step contracts.
+// right column (PanelsView's Clocks tab, deleted with PanelsView
+// in U11); a bottom dock with Console, Log, and Inspector tabs;
+// and a status bar. The pre-U1 stage bar is retired: its
+// navigation is subsumed by dispatch-driven auto-navigation to
+// the subwindow tabs, and its enablement facts survive as the
+// SessionView step contracts. The twelve-step stepper row that
+// sat above the center until U10 folded into the Analysis
+// Summary checklist in that unit (ruling Q1): the Analysis
+// window is a second top-level window sharing the session,
+// opened from the Window menu, and its checklist rows navigate
+// through ShowStepSurface, the stepper buttons' old switch.
 #ifndef EOS_UI_GUI_MAIN_WINDOW_H_
 #define EOS_UI_GUI_MAIN_WINDOW_H_
 
@@ -41,6 +44,7 @@ class QTabWidget;
 
 namespace eos::ui {
 
+class AnalysisWindow;
 class CodeEditorView;
 class FindDialog;
 class HierarchyBrowser;
@@ -55,10 +59,14 @@ class TimingPathsView;
 class MainWindow : public QMainWindow {
  public:
   explicit MainWindow(SessionView& view, QWidget* parent = nullptr);
+  // Deletes the Analysis window, which is a top-level
+  // window with no Qt parent (see analysis_window_ below).
+  ~MainWindow() override;
 
-  // Re-reads step state, hierarchy, diagram, schematic, panels,
+  // Re-reads hierarchy, diagram, schematic, panels,
   // issues, timing, floorplan, placement, and the log into the
-  // widgets. Called after any session change.
+  // widgets, and fans out to the Analysis window while it
+  // exists. Called after any session change.
   void Refresh();
 
   // Shows a hidden window again (U6): the terminal reopen
@@ -89,6 +97,18 @@ class MainWindow : public QMainWindow {
   // index, and shows it. Returned so unit tests can drive a
   // search end to end through the real dialog.
   FindDialog* OpenFindDialog();
+
+  // Opens the Analysis window (Window > Analysis, U10):
+  // creates it on first use, wires its checklist navigation
+  // to ShowStepSurface, refreshes it, and shows it. Returned
+  // so unit tests can drive the checklist, readiness matrix,
+  // sparkline, and signoff cards through the real window.
+  AnalysisWindow* OpenAnalysisWindow();
+
+  // The Analysis window, or null while it has never been
+  // opened: the window exists only once the user (or a
+  // signoff dispatch) asks for it.
+  AnalysisWindow* Analysis() const { return analysis_window_; }
 
   // The Code Editor subwindow (U3), for unit tests to drive the
   // toggle and chips end to end through the real view.
@@ -143,7 +163,11 @@ class MainWindow : public QMainWindow {
   void BuildMenus();
   void ShowSubwindow(int index);
   void ShowDockTab(int index);
-  void RefreshSteps();
+  // Shows the surface a flow step names (the retired
+  // stepper buttons' switch, kept verbatim in U10): the
+  // Analysis checklist's rows invoke it through the
+  // navigate callback, with the step's index in flow order.
+  void ShowStepSurface(int step);
   void RefreshHosts();
   void RefreshStatusBar();
   void RefreshConsole();
@@ -171,7 +195,13 @@ class MainWindow : public QMainWindow {
 
   SessionView& view_;
   FindDialog* find_dialog_ = nullptr;
-  QPushButton* step_buttons_[12];
+  // The Analysis window (GUI refactor U10): a second
+  // top-level window sharing the session, created lazily by
+  // OpenAnalysisWindow and refreshed by Refresh's fan-out
+  // while it exists. It has no Qt parent (a QMainWindow
+  // cannot be a child widget), so this window owns it and
+  // the destructor deletes it.
+  AnalysisWindow* analysis_window_ = nullptr;
   QLabel* checkpoint_label_ = nullptr;
   HierarchyBrowser* browser_ = nullptr;
   SchematicView* schematic_view_ = nullptr;

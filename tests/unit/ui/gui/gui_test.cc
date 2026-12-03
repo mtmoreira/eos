@@ -3,7 +3,9 @@
 #include <algorithm>
 #include <filesystem>
 #include <fstream>
+#include <iomanip>
 #include <map>
+#include <sstream>
 #include <memory>
 #include <string>
 #include <vector>
@@ -19,6 +21,7 @@
 #include "eos/ui/floorplan.h"
 #include "eos/ui/hierarchy.h"
 #include "eos/ui/issue_list.h"
+#include "eos/ui/analysis.h"
 #include "eos/ui/issues.h"
 #include "eos/ui/layout_layers.h"
 #include "eos/ui/panels.h"
@@ -76,6 +79,7 @@
 #include "timing_paths_view.h"
 #include "hierarchy_browser.h"
 #include "find_dialog.h"
+#include "analysis_window.h"
 #include "main_window.h"
 #include "panels_view.h"
 #include "schematic_diagram.h"
@@ -3912,6 +3916,8 @@ TEST(LayoutLayerModel, GdsOnlyRows) {
 
 using eos::ui::BlockDiagram;
 using eos::ui::FindDialog;
+using eos::ui::AnalysisModel;
+using eos::ui::AnalysisWindow;
 using eos::ui::MainWindow;
 using eos::ui::PanelsView;
 using eos::ui::PhysicalView;
@@ -7710,24 +7716,39 @@ QPushButton* AutoNavButtonWithPrefix(MainWindow& window,
   return nullptr;
 }
 
-// F11: finds a stepper button by its step name. Step buttons
-// are identified by their ": Pending"/": Done" suffix, which
-// stage buttons never carry; the prefix helper alone would
-// find the stage button first for the seven shared names.
-QPushButton* AutoNavStepButton(MainWindow& window,
-                               const std::string& step) {
-  for (QPushButton* button : window.findChildren<QPushButton*>()) {
-    const std::string text = button->text().toStdString();
+// U10: the stepper folded into the Analysis Summary
+// checklist (ruling Q1). The helpers below find a checklist
+// row by its step name, for the MainWindowAutoNav tests:
+// the row text is the step name plus ": Done" or
+// ": Pending", the stepper's texts verbatim, so a search by
+// name finds the row in either state.
+int AutoNavChecklistRow(MainWindow& window,
+                        const std::string& step) {
+  AnalysisWindow* analysis = window.OpenAnalysisWindow();
+  for (int i = 0; i < analysis->ChecklistCount(); ++i) {
+    const std::string text = analysis->ChecklistText(i);
     if (text == step + ": Pending" || text == step + ": Done") {
-      return button;
+      return i;
     }
   }
-  return nullptr;
+  return -1;
 }
 
-std::string AutoNavStepText(MainWindow& window, const std::string& step) {
-  QPushButton* button = AutoNavStepButton(window, step);
-  return button == nullptr ? std::string() : button->text().toStdString();
+std::string AutoNavStepText(MainWindow& window,
+                            const std::string& step) {
+  AnalysisWindow* analysis = window.OpenAnalysisWindow();
+  const int row = AutoNavChecklistRow(window, step);
+  return row < 0 ? std::string() : analysis->ChecklistText(row);
+}
+
+// Activates a checklist row, which runs the destination
+// switch the retired stepper button ran (ShowStepSurface).
+void AutoNavChecklistClick(MainWindow& window,
+                           const std::string& step) {
+  AnalysisWindow* analysis = window.OpenAnalysisWindow();
+  const int row = AutoNavChecklistRow(window, step);
+  ASSERT_NE(row, -1) << "no checklist row for step " << step;
+  analysis->ActivateChecklistRow(row);
 }
 
 // U1: finds a menu action by its text, for the navigation
@@ -7773,18 +7794,15 @@ TEST(MainWindowAutoNav, SynthesisStepShowsReportsTab) {
   ASSERT_TRUE(fixture.view.Dispatch("elaborate", {}).ok);
   window.Refresh();
   ASSERT_EQ(window.CurrentTab(), 5);
-  // U1 re-pin: the Synthesis stage button retired with the
-  // stage bar; the Synthesis stepper step lands where it
-  // landed. Move away through the stepper's Read step (Code
-  // Editor tab), then take the Synthesis step back to
-  // Reports.
-  QPushButton* read = AutoNavStepButton(window, "Read");
-  ASSERT_NE(read, nullptr);
-  read->click();
+  // U10 re-pin: the Synthesis stage button retired with
+  // the stage bar, and the stepper folded into the Analysis
+  // Summary checklist; the Synthesis checklist row lands
+  // where the step landed. Move away through the
+  // checklist's Read row (Code Editor tab), then take the
+  // Synthesis row back to Reports.
+  AutoNavChecklistClick(window, "Read");
   EXPECT_EQ(window.CurrentTab(), 0);
-  QPushButton* synthesis = AutoNavStepButton(window, "Synthesis");
-  ASSERT_NE(synthesis, nullptr);
-  synthesis->click();
+  AutoNavChecklistClick(window, "Synthesis");
   EXPECT_EQ(window.CurrentTab(), 5);
 }
 
@@ -7827,20 +7845,15 @@ TEST(MainWindowAutoNav, ConsoleEntrySequenceEndsOnReports) {
   }
   EXPECT_EQ(fixture.view.ElaborateStep(), StepStatus::kDone);
   EXPECT_EQ(window.CurrentTab(), 5);
-  // Move away through the stepper's Read step (Code Editor),
-  // then take the Generic synth step to Reports (the Opt log
-  // host), and the Synthesis step stays on Reports.
-  QPushButton* read = AutoNavStepButton(window, "Read");
-  ASSERT_NE(read, nullptr);
-  read->click();
+  // Move away through the checklist's Read row (Code
+  // Editor), then take the Generic synth row to Reports
+  // (the Opt log host), and the Synthesis row stays on
+  // Reports.
+  AutoNavChecklistClick(window, "Read");
   EXPECT_EQ(window.CurrentTab(), 0);
-  QPushButton* generic = AutoNavStepButton(window, "Generic synth");
-  ASSERT_NE(generic, nullptr);
-  generic->click();
+  AutoNavChecklistClick(window, "Generic synth");
   EXPECT_EQ(window.CurrentTab(), 5);
-  QPushButton* synthesis = AutoNavStepButton(window, "Synthesis");
-  ASSERT_NE(synthesis, nullptr);
-  synthesis->click();
+  AutoNavChecklistClick(window, "Synthesis");
   EXPECT_EQ(window.CurrentTab(), 5);
 }
 TEST(MainWindowAutoNav, SignoffSummaryShowsSignoffTab) {
@@ -7848,14 +7861,20 @@ TEST(MainWindowAutoNav, SignoffSummaryShowsSignoffTab) {
   MainWindow window(fixture.view);
   EXPECT_FALSE(fixture.view.Signoff().Loaded());
   EXPECT_EQ(window.CurrentTab(), 0);
+  EXPECT_EQ(window.Analysis(), nullptr);
   fixture.signoff_ok = true;
   ASSERT_TRUE(fixture.view.Dispatch("signoff_summary", {}).ok);
   window.Refresh();
   EXPECT_TRUE(fixture.view.Signoff().Loaded());
-  // U1 re-pin: signoff lives in the right column's Signoff
-  // tab (index 1); the SignoffEnabled seam retired with the
-  // stage bar, its fact is Signoff().Loaded() above.
-  EXPECT_EQ(window.CurrentRightTab(), 1);
+  // U10 re-pin: signoff lives in the Analysis window's
+  // Signoff tab; the dispatch opens that window on the tab.
+  // The right column keeps only Clocks, and the seven-tab
+  // strip keeps its selection.
+  AnalysisWindow* analysis = window.Analysis();
+  ASSERT_NE(analysis, nullptr);
+  EXPECT_TRUE(analysis->isVisible());
+  EXPECT_EQ(analysis->CurrentTab(), 1);
+  EXPECT_EQ(window.CurrentRightTab(), 0);
 }
 
 TEST(MainWindowAutoNav, SignoffStepNavigation) {
@@ -7864,18 +7883,24 @@ TEST(MainWindowAutoNav, SignoffStepNavigation) {
   fixture.signoff_ok = true;
   ASSERT_TRUE(fixture.view.Dispatch("signoff_summary", {}).ok);
   window.Refresh();
-  ASSERT_EQ(window.CurrentRightTab(), 1);
-  // U1 re-pin: the Signoff stage button retired with the
-  // stage bar. Move the right column away through the CTS
-  // step (Clocks), then a fresh signoff dispatch takes it
-  // back to Signoff.
-  QPushButton* cts_step = AutoNavStepButton(window, "CTS");
-  ASSERT_NE(cts_step, nullptr);
-  cts_step->click();
+  AnalysisWindow* analysis = window.Analysis();
+  ASSERT_NE(analysis, nullptr);
+  ASSERT_EQ(analysis->CurrentTab(), 1);
+  // U10 re-pin: the Signoff stage button retired with the
+  // stage bar, and its tab moved to the Analysis window.
+  // Move the Analysis window back to Summary and the right
+  // column to Clocks through the CTS checklist row, then a
+  // fresh signoff dispatch takes the Analysis window back
+  // to Signoff.
+  for (QTabWidget* tabs :
+       analysis->findChildren<QTabWidget*>()) {
+    tabs->setCurrentIndex(0);
+  }
+  AutoNavChecklistClick(window, "CTS");
   EXPECT_EQ(window.CurrentRightTab(), 0);
   ASSERT_TRUE(fixture.view.Dispatch("signoff_summary", {}).ok);
   window.Refresh();
-  EXPECT_EQ(window.CurrentRightTab(), 1);
+  EXPECT_EQ(analysis->CurrentTab(), 1);
 }
 
 // F5: the CTS stage button starts disabled, enables once a
@@ -7890,25 +7915,26 @@ TEST(MainWindowAutoNav, CtsRunShowsClocksTab) {
   MainWindow window(fixture.view);
   EXPECT_FALSE(fixture.view.Cts().Loaded());
   EXPECT_EQ(window.CurrentTab(), 0);
-  // Park the right column on Signoff first, so the cts
-  // navigation has somewhere to move from.
+  // Show the signoff surface first (the Analysis window's
+  // Signoff tab since U10), so the cts navigation has
+  // somewhere to move from.
   fixture.signoff_ok = true;
   ASSERT_TRUE(fixture.view.Dispatch("signoff_summary", {}).ok);
   window.Refresh();
-  ASSERT_EQ(window.CurrentRightTab(), 1);
+  ASSERT_NE(window.Analysis(), nullptr);
+  EXPECT_EQ(window.Analysis()->CurrentTab(), 1);
   ASSERT_TRUE(fixture.view.Dispatch("cts", {"-clock", "clk"}).ok);
   window.Refresh();
   EXPECT_TRUE(fixture.view.Cts().Loaded());
   EXPECT_EQ(fixture.view.CtsStep(), StepStatus::kDone);
   EXPECT_EQ(window.CurrentRightTab(), 0);
-  // Move the right column away through a fresh signoff
-  // dispatch, then take the CTS step back to Clocks.
+  // A fresh signoff dispatch shows the Analysis Signoff
+  // tab again, then the CTS checklist row takes the right
+  // column back to Clocks (its only tab since U10).
   ASSERT_TRUE(fixture.view.Dispatch("signoff_summary", {}).ok);
   window.Refresh();
-  ASSERT_EQ(window.CurrentRightTab(), 1);
-  QPushButton* cts_step = AutoNavStepButton(window, "CTS");
-  ASSERT_NE(cts_step, nullptr);
-  cts_step->click();
+  ASSERT_EQ(window.Analysis()->CurrentTab(), 1);
+  AutoNavChecklistClick(window, "CTS");
   EXPECT_EQ(window.CurrentRightTab(), 0);
 }
 
@@ -7944,9 +7970,8 @@ TEST(MainWindowAutoNav, RouteRunShowsRouteCanvas) {
   ASSERT_NE(schematic, nullptr);
   schematic->trigger();
   EXPECT_FALSE(fixture.view.ShowingRoute());
-  QPushButton* route_step = AutoNavStepButton(window, "Route");
-  ASSERT_NE(route_step, nullptr);
-  route_step->click();
+  // U10 re-pin: the Route step is the checklist's Route row.
+  AutoNavChecklistClick(window, "Route");
   EXPECT_TRUE(fixture.view.ShowingRoute());
   EXPECT_EQ(window.Physical()->Preset(), "routed");
 }
@@ -7969,15 +7994,12 @@ TEST(MainWindowAutoNav, ExtractRunShowsTimingTab) {
   EXPECT_TRUE(fixture.view.Extract().Loaded());
   EXPECT_EQ(fixture.view.ExtractStep(), StepStatus::kDone);
   EXPECT_EQ(window.CurrentTab(), 3);
-  // Move away through the stepper's Read step (Code Editor
-  // tab), then take the Extract step back to Timing Paths.
-  QPushButton* read = AutoNavStepButton(window, "Read");
-  ASSERT_NE(read, nullptr);
-  read->click();
+  // Move away through the checklist's Read row (Code
+  // Editor tab), then take the Extract row back to Timing
+  // Paths.
+  AutoNavChecklistClick(window, "Read");
   EXPECT_EQ(window.CurrentTab(), 0);
-  QPushButton* extract_step = AutoNavStepButton(window, "Extract");
-  ASSERT_NE(extract_step, nullptr);
-  extract_step->click();
+  AutoNavChecklistClick(window, "Extract");
   EXPECT_EQ(window.CurrentTab(), 3);
 }
 
@@ -8046,9 +8068,9 @@ TEST(MainWindowAutoNav, FinishStepShowsGdsCanvas) {
   ASSERT_NE(schematic, nullptr);
   schematic->trigger();
   EXPECT_FALSE(fixture.view.ShowingGds());
-  QPushButton* finish_step = AutoNavStepButton(window, "Finish");
-  ASSERT_NE(finish_step, nullptr);
-  finish_step->click();
+  // U10 re-pin: the Finish step is the checklist's Finish
+  // row.
+  AutoNavChecklistClick(window, "Finish");
   EXPECT_TRUE(fixture.view.ShowingGds());
   EXPECT_EQ(window.Physical()->Preset(), "gds");
   EXPECT_EQ(window.Physical()->Layout()->ViewSource(),
@@ -8078,19 +8100,21 @@ TEST(MainWindowAutoNav, EcoRunShowsTimingTab) {
   EXPECT_TRUE(fixture.view.Eco().Loaded());
   EXPECT_EQ(fixture.view.EcoStep(), StepStatus::kDone);
   EXPECT_EQ(window.CurrentTab(), 3);
-  // Move away through the stepper's Read step (Code Editor
-  // tab), then take the ECO step back to Timing Paths.
-  QPushButton* read = AutoNavStepButton(window, "Read");
-  ASSERT_NE(read, nullptr);
-  read->click();
+  // Move away through the checklist's Read row (Code
+  // Editor tab), then take the ECO row back to Timing
+  // Paths.
+  AutoNavChecklistClick(window, "Read");
   EXPECT_EQ(window.CurrentTab(), 0);
-  QPushButton* eco_step = AutoNavStepButton(window, "ECO");
-  ASSERT_NE(eco_step, nullptr);
-  eco_step->click();
+  AutoNavChecklistClick(window, "ECO");
   EXPECT_EQ(window.CurrentTab(), 3);
 }
 
-TEST(MainWindowAutoNav, StepperCoversTheFlow) {
+// U10 re-pin: the stepper's coverage lives on as the
+// Analysis Summary checklist's: twelve rows, the text
+// sequence for a full demo run, and close_design returning
+// every row to Pending (ruling Q1: the texts are the
+// stepper's verbatim).
+TEST(MainWindowAutoNav, ChecklistCoversTheFlow) {
   AutoNavView fixture;
   MainWindow window(fixture.view);
   const char* steps[12] = {"Read",    "Elaborate", "Generic synth",
@@ -8191,45 +8215,36 @@ TEST(MainWindowAutoNav, StepperCoversTheFlow) {
 // Timing. U1 re-pin: those surfaces are the Code Editor (0),
 // Issues (4), and Reports (5) subwindows, the right column's
 // Clocks tab (0), and the Timing Paths subwindow (3); the
-// stage buttons themselves retired with the stage bar.
-TEST(MainWindowAutoNav, StepperTabStepClicksLand) {
+// stage buttons themselves retired with the stage bar. U10
+// re-pin: the steps are the Analysis Summary checklist's
+// rows now (ruling Q1).
+TEST(MainWindowAutoNav, ChecklistTabRowClicksLand) {
   AutoNavView fixture;
   MainWindow window(fixture.view);
   window.Refresh();
-  QPushButton* read = AutoNavStepButton(window, "Read");
-  ASSERT_NE(read, nullptr);
-  read->click();
+  AutoNavChecklistClick(window, "Read");
   EXPECT_EQ(window.CurrentTab(), 0);
-  QPushButton* elaborate = AutoNavStepButton(window, "Elaborate");
-  ASSERT_NE(elaborate, nullptr);
-  elaborate->click();
+  AutoNavChecklistClick(window, "Elaborate");
   EXPECT_EQ(window.CurrentTab(), 4);
-  QPushButton* generic = AutoNavStepButton(window, "Generic synth");
-  ASSERT_NE(generic, nullptr);
-  generic->click();
+  AutoNavChecklistClick(window, "Generic synth");
   EXPECT_EQ(window.CurrentTab(), 5);
-  QPushButton* synthesis = AutoNavStepButton(window, "Synthesis");
-  ASSERT_NE(synthesis, nullptr);
-  synthesis->click();
+  AutoNavChecklistClick(window, "Synthesis");
   EXPECT_EQ(window.CurrentTab(), 5);
-  // Park the right column on Signoff, then the CTS step
-  // takes it back to Clocks.
+  // Show the Analysis Signoff tab through a signoff
+  // dispatch, then the CTS checklist row takes the right
+  // column back to Clocks.
   fixture.signoff_ok = true;
   ASSERT_TRUE(fixture.view.Dispatch("signoff_summary", {}).ok);
   window.Refresh();
-  ASSERT_EQ(window.CurrentRightTab(), 1);
-  QPushButton* cts_step = AutoNavStepButton(window, "CTS");
-  ASSERT_NE(cts_step, nullptr);
-  cts_step->click();
+  ASSERT_EQ(window.Analysis()->CurrentTab(), 1);
+  AutoNavChecklistClick(window, "CTS");
   EXPECT_EQ(window.CurrentRightTab(), 0);
   ASSERT_TRUE(fixture.view
                   .Dispatch("extract_parasitics",
                             {"clk_top.spef", "-model", "eos_mock.rules"})
                   .ok);
   window.Refresh();
-  QPushButton* extract_step = AutoNavStepButton(window, "Extract");
-  ASSERT_NE(extract_step, nullptr);
-  extract_step->click();
+  AutoNavChecklistClick(window, "Extract");
   EXPECT_EQ(window.CurrentTab(), 3);
 }
 
@@ -8244,7 +8259,10 @@ TEST(MainWindowAutoNav, StepperTabStepClicksLand) {
 // retired with the stage bar; the Window menu's Schematic
 // action clears the flags between legs, as the Elaboration
 // stage button did.
-TEST(MainWindowAutoNav, StepperCanvasStepClicksLand) {
+// U10 re-pin: the canvas steps are the checklist's rows
+// now; each row activation sets the same Showing* flag as
+// the step click did, from the same posture.
+TEST(MainWindowAutoNav, ChecklistCanvasRowClicksLand) {
   AutoNavView fixture;
   MainWindow window(fixture.view);
   QAction* schematic = AutoNavActionWithText(window, "Schematic");
@@ -8252,9 +8270,7 @@ TEST(MainWindowAutoNav, StepperCanvasStepClicksLand) {
   fixture.floorplan_ok = true;
   window.Refresh();
   ASSERT_TRUE(fixture.view.Floorplan().Loaded());
-  QPushButton* floorplan_step = AutoNavStepButton(window, "Floorplan");
-  ASSERT_NE(floorplan_step, nullptr);
-  floorplan_step->click();
+  AutoNavChecklistClick(window, "Floorplan");
   EXPECT_TRUE(fixture.view.ShowingFloorplan());
   // U6a re-pin: each canvas step click applies its stage's
   // preset to the Layout subwindow.
@@ -8263,7 +8279,7 @@ TEST(MainWindowAutoNav, StepperCanvasStepClicksLand) {
             LayoutView::Source::kRouted);
   schematic->trigger();
   EXPECT_FALSE(fixture.view.ShowingFloorplan());
-  floorplan_step->click();
+  AutoNavChecklistClick(window, "Floorplan");
   EXPECT_TRUE(fixture.view.ShowingFloorplan());
   EXPECT_EQ(window.Physical()->Preset(), "floorplan");
 
@@ -8272,9 +8288,7 @@ TEST(MainWindowAutoNav, StepperCanvasStepClicksLand) {
   ASSERT_TRUE(fixture.view.Placement().Loaded());
   schematic->trigger();
   EXPECT_FALSE(fixture.view.ShowingPlacement());
-  QPushButton* place_step = AutoNavStepButton(window, "Place");
-  ASSERT_NE(place_step, nullptr);
-  place_step->click();
+  AutoNavChecklistClick(window, "Place");
   EXPECT_TRUE(fixture.view.ShowingPlacement());
   EXPECT_EQ(window.Physical()->Preset(), "placed");
 
@@ -8283,9 +8297,7 @@ TEST(MainWindowAutoNav, StepperCanvasStepClicksLand) {
   ASSERT_TRUE(fixture.view.Route().Loaded());
   schematic->trigger();
   EXPECT_FALSE(fixture.view.ShowingRoute());
-  QPushButton* route_step = AutoNavStepButton(window, "Route");
-  ASSERT_NE(route_step, nullptr);
-  route_step->click();
+  AutoNavChecklistClick(window, "Route");
   EXPECT_TRUE(fixture.view.ShowingRoute());
   EXPECT_EQ(window.Physical()->Preset(), "routed");
 
@@ -8294,18 +8306,14 @@ TEST(MainWindowAutoNav, StepperCanvasStepClicksLand) {
   ASSERT_TRUE(fixture.view.Finish().Loaded());
   schematic->trigger();
   EXPECT_FALSE(fixture.view.ShowingGds());
-  QPushButton* finish_step = AutoNavStepButton(window, "Finish");
-  ASSERT_NE(finish_step, nullptr);
-  finish_step->click();
+  AutoNavChecklistClick(window, "Finish");
   EXPECT_TRUE(fixture.view.ShowingGds());
   EXPECT_EQ(window.Physical()->Preset(), "gds");
   EXPECT_EQ(window.Physical()->Layout()->ViewSource(),
             LayoutView::Source::kGds);
   schematic->trigger();
   EXPECT_FALSE(fixture.view.ShowingGds());
-  QPushButton* gds_step = AutoNavStepButton(window, "GDS export");
-  ASSERT_NE(gds_step, nullptr);
-  gds_step->click();
+  AutoNavChecklistClick(window, "GDS export");
   EXPECT_TRUE(fixture.view.ShowingGds());
   EXPECT_EQ(window.Physical()->Preset(), "gds");
 }
@@ -9493,16 +9501,23 @@ TEST(SchematicView, HighlightGateForwardsToSchematicOnlyWhenLeaf) {
 // U1: PanelsView is the transitional right column: the
 // Clocks and Signoff tabs only (was eight tabs before U1;
 // Issues, Sources, Results, Timing, Opt log, and Messages
-// moved to the subwindow tabs and the dock Log).
-TEST(PanelsView, HasTwoTabsClocksAndSignoff) {
+// moved to the subwindow tabs and the dock Log). U10: the
+// Signoff tab moved to the Analysis window; Clocks remains,
+// alone, until U11.
+TEST(PanelsView, HasOneTabClocksOnly) {
   OutlineTestApp();
   CommandRegistry registry;
   CommandContext context;
   SessionView view(registry, context);
   PanelsView panels(view);
-  ASSERT_EQ(panels.count(), 2);
+  ASSERT_EQ(panels.count(), 1);
   EXPECT_EQ(panels.tabText(0).toStdString(), "Clocks");
-  EXPECT_EQ(panels.tabText(1).toStdString(), "Signoff");
+  panels.ShowTab(0);
+  EXPECT_EQ(panels.currentIndex(), 0);
+  panels.ShowTab(7);
+  EXPECT_EQ(panels.currentIndex(), 0);
+  panels.ShowTab(-1);
+  EXPECT_EQ(panels.currentIndex(), 0);
 }
 
 // The Clocks tab renders the elaborated-stage model: the
@@ -9580,11 +9595,12 @@ TEST(PanelsView, ClocksTabAppendsCtsSection) {
 // F7: the Timing tab appends the Extraction section from
 // the record when the Extract model is loaded, and shows
 // nothing extra when it is empty.
-// F8: the Signoff tab appends the Finish section after the
-// signoff verdicts: the heading is there before any run
-// (with both not-run-yet lines), and a recorded finish and
-// export render their values in place of the lines.
-TEST(PanelsView, SignoffTabAppendsFinishSection) {
+// F8, U10 re-pin: the Analysis window's Signoff tab
+// carries the Finish and GDS export cards: each card shows
+// its not-run-yet line before any run, and a recorded
+// finish and export render their values in place of the
+// lines (the PanelsView Signoff tab's sections, verbatim).
+TEST(AnalysisWindow, SignoffCardsShowFinishAndGds) {
   OutlineTestApp();
   CommandRegistry registry;
   RegisterFinishSummaryCommand(registry, kFinishSummaryPayload,
@@ -9594,52 +9610,45 @@ TEST(PanelsView, SignoffTabAppendsFinishSection) {
                             &gds_calls);
   CommandContext context;
   SessionView view(registry, context);
-  PanelsView bare(view);
-  auto* bare_signoff =
-      qobject_cast<QPlainTextEdit*>(bare.widget(1));
-  ASSERT_NE(bare_signoff, nullptr);
-  const std::string bare_text =
-      bare_signoff->toPlainText().toStdString();
-  EXPECT_NE(bare_text.find("\nFinish:\n"), std::string::npos);
-  EXPECT_NE(bare_text.find("(no finish run yet: run "
-                           "eos::finish first)"),
+  AnalysisWindow bare(view);
+  EXPECT_NE(bare.CardText("Finish")
+                .find("(no finish run yet: run eos::finish "
+                      "first)"),
             std::string::npos);
-  EXPECT_NE(bare_text.find("(no GDS exported yet: run "
-                           "eos::write_gds first)"),
+  EXPECT_NE(bare.CardText("GDS export")
+                .find("(no GDS exported yet: run "
+                      "eos::write_gds first)"),
             std::string::npos);
   view.RefreshFinish();
   context.gds.written = true;
   context.gds.path = "clk_top.gds";
   context.gds.size_bytes = 4321;
   view.RefreshGds();
-  PanelsView panels(view);
-  auto* signoff = qobject_cast<QPlainTextEdit*>(panels.widget(1));
-  ASSERT_NE(signoff, nullptr);
-  const std::string text = signoff->toPlainText().toStdString();
-  EXPECT_NE(text.find("fillers 12, grid shapes 0, metal "
-                      "fills 0, pdn false"),
+  AnalysisWindow window(view);
+  const std::string finish = window.CardText("Finish");
+  EXPECT_NE(finish.find("fillers 12, grid shapes 0, metal "
+                        "fills 0, pdn false"),
             std::string::npos);
-  EXPECT_NE(text.find("GDS: clk_top.gds (4321 bytes), 2 "
+  EXPECT_NE(window.CardText("GDS export")
+                .find("GDS: clk_top.gds (4321 bytes), 2 "
                       "structures, 3 instances, library EOSMOCK"),
             std::string::npos);
-  EXPECT_EQ(text.find("(no finish run yet"), std::string::npos);
+  EXPECT_EQ(finish.find("(no finish run yet"), std::string::npos);
 }
 
-// F13 LVS engine: the Signoff tab renders the in-tree
-// connectivity section (heading, verdict, counts, per-kind
-// counts, mismatch rows) when the signoff record carries an
-// lvs_run record.
-TEST(PanelsView, SignoffTabShowsIntreeLvsSection) {
+// F13 LVS engine, U10 re-pin: the Analysis window's LVS
+// card renders the in-tree connectivity section (heading,
+// verdict, counts, per-kind counts, mismatch rows) when the
+// signoff record carries an lvs_run record.
+TEST(AnalysisWindow, SignoffCardShowsIntreeLvsSection) {
   OutlineTestApp();
   CommandRegistry registry;
   RegisterSignoffCommand(registry, kSignoffLvsIntreePayload, true);
   CommandContext context;
   SessionView view(registry, context);
   view.RefreshSignoff();
-  PanelsView panels(view);
-  auto* signoff = qobject_cast<QPlainTextEdit*>(panels.widget(1));
-  ASSERT_NE(signoff, nullptr);
-  const std::string text = signoff->toPlainText().toStdString();
+  AnalysisWindow window(view);
+  const std::string text = window.CardText("LVS");
   EXPECT_NE(text.find("LVS (connectivity, in-tree): FAIL, 2 "
                       "mismatches, 185 nets compared, 612 pins "
                       "compared (live-database)"),
@@ -9656,6 +9665,285 @@ TEST(PanelsView, SignoffTabShowsIntreeLvsSection) {
             std::string::npos);
   // The report shape's LVS rows are not rendered.
   EXPECT_EQ(text.find("classes equivalent"), std::string::npos);
+}
+
+
+// U10: a session whose run_timing records a result carrying
+// the fixture's current WNS and whose timing_summary serves
+// a payload built from the same WNS, so the session's
+// timing key changes exactly when the WNS does.
+struct AnalysisTimingFixture {
+  CommandRegistry registry;
+  CommandContext context;
+  SessionView view;
+  double wns = 0.05;
+
+  AnalysisTimingFixture() : view(registry, context) {
+    OutlineTestApp();
+    auto run_timing = registry.Register(
+        "run_timing", "run_timing",
+        [this](CommandContext& ctx,
+               const std::vector<std::string>&) {
+          eos::analysis::SceneResult result;
+          result.scenario.name = "func_tt";
+          result.scenario.mode = "func";
+          result.scenario.corner = "tt";
+          eos::analysis::TimingMetric metric;
+          metric.value = wns;
+          metric.unit = "ns";
+          result.metrics["wns"] = metric;
+          ctx.timing.last_results = {result};
+          return CommandResult::Ok("");
+        });
+    EXPECT_TRUE(run_timing.ok());
+    auto timing_summary = registry.Register(
+        "timing_summary", "timing_summary",
+        [this](CommandContext&, const std::vector<std::string>&) {
+          return CommandResult::Ok(TimingPayloadFor(wns));
+        });
+    EXPECT_TRUE(timing_summary.ok());
+  }
+
+  static std::string FormatNumber(double value) {
+    std::ostringstream out;
+    out << std::setprecision(10) << value;
+    return out.str();
+  }
+
+  static std::string ReplaceAll(std::string text,
+                                const std::string& from,
+                                const std::string& to) {
+    std::string::size_type at = 0;
+    while ((at = text.find(from, at)) != std::string::npos) {
+      text.replace(at, from.size(), to);
+      at += to.size();
+    }
+    return text;
+  }
+
+  // The kTimingPayload shape with the WNS-dependent fields
+  // substituted: worst slack, TNS, the setup violator, and
+  // the setup path's slack.
+  static std::string TimingPayloadFor(double wns_value) {
+    const std::string w = FormatNumber(wns_value);
+    const bool violating = wns_value < 0;
+    const std::string tns =
+        violating ? FormatNumber(-wns_value) : "0";
+    std::string payload =
+        "source=verilog scenes=1 revision=3\n"
+        "clock name=vclk generated=0 period=1.25 rise=0 "
+        "fall=0.625 attrs= skew=none sources={-}\n"
+        "scene=func_tt mode=func corner=tt "
+        "parasitics=estimate worst_slack_ns=@W@ "
+        "total_negative_slack_ns=@T@ worst_hold_slack_ns=0.45 "
+        "total_negative_hold_slack_ns=0 max_transition_ns=0 "
+        "max_transition_violations=0 max_capacitance_pf=0 "
+        "max_capacitance_violations=0 max_fanout=0 "
+        "max_fanout_violations=0\n"
+        "scene=func_tt class=max_delay violator=@V@ slack=@W@ "
+        "cost=@T@ weight=1 violations=@N@\n"
+        "scene=func_tt class=min_delay violator=- slack=0.45 "
+        "cost=0 weight=1 violations=0\n"
+        "scene=func_tt class=max_transition violator=- "
+        "limit=none weight=1 violations=0\n"
+        "scene=func_tt class=max_capacitance violator=- "
+        "limit=none weight=1 violations=0\n"
+        "scene=func_tt class=max_fanout violator=- "
+        "limit=none weight=1 violations=0\n"
+        "path scene=func_tt check=setup endpoint=y1 "
+        "startpoint=a slack=@W@ arrival=1.2 required=1.25\n"
+        "coverage scene=func_tt checks=4 tested=4 untested=0\n"
+        "coverage scene=func_tt type=setup tested=2 "
+        "untested=0 percent=100.0\n"
+        "coverage scene=func_tt type=hold tested=2 untested=0 "
+        "percent=100.0\n"
+        "qor scene=func_tt setup_groups=1 hold_groups=1 "
+        "union_tns=@T@ union_endpoints=@N@ every_group_tns=@T@ "
+        "every_group_endpoints=@N@ hold_union_tns=0 "
+        "hold_union_endpoints=0 hold_every_group_tns=0 "
+        "hold_every_group_endpoints=0 cells=4 area=8 "
+        "compile_cpu_s=0.01\n"
+        "qor scene=func_tt group=vclk check=setup wns=@W@ "
+        "tns=@T@ violating_paths=@N@\n"
+        "qor scene=func_tt group=vclk check=hold wns=0.45 "
+        "tns=0 violating_paths=0\n"
+        "qor scene=func_tt cell=AND2 count=4 area=8\n"
+        "qor scene=func_tt drc=max_transition violations=0 "
+        "worst_slack=none\n"
+        "qor scene=func_tt drc=max_capacitance violations=0 "
+        "worst_slack=none\n"
+        "qor scene=func_tt drc=max_fanout violations=0 "
+        "worst_slack=none\n";
+    payload = ReplaceAll(payload, "@W@", w);
+    payload = ReplaceAll(payload, "@T@", tns);
+    payload = ReplaceAll(payload, "@V@", violating ? "y1" : "-");
+    payload = ReplaceAll(payload, "@N@", violating ? "1" : "0");
+    return payload;
+  }
+};
+
+// Finds a readiness row by domain in the Analysis window,
+// for the U10 tests.
+int AnalysisReadinessRow(const AnalysisWindow& analysis,
+                         const std::string& domain) {
+  for (int i = 0; i < analysis.ReadinessCount(); ++i) {
+    if (analysis.ReadinessDomain(i) == domain) return i;
+  }
+  return -1;
+}
+
+// U10: the AnalysisModel's snapshots on an empty session:
+// every step Pending, every data row "no data", the Power
+// row "no engine", and no WNS history.
+TEST(AnalysisModel, EmptySessionSnapshots) {
+  OutlineTestApp();
+  CommandRegistry registry;
+  CommandContext context;
+  SessionView view(registry, context);
+  AnalysisModel model;
+  const auto checklist = model.Checklist(view);
+  ASSERT_EQ(checklist.size(), 12u);
+  EXPECT_EQ(checklist[0].text, "Read: Pending");
+  EXPECT_EQ(checklist[6].text, "CTS: Pending");
+  EXPECT_EQ(checklist[11].text, "ECO: Pending");
+  const auto readiness = model.Readiness(view);
+  ASSERT_EQ(readiness.size(), 8u);
+  EXPECT_EQ(readiness[0].domain, "Timing");
+  EXPECT_EQ(readiness[0].state, "no data");
+  EXPECT_EQ(readiness[1].domain, "DRC");
+  EXPECT_EQ(readiness[1].state, "no data");
+  EXPECT_EQ(readiness[7].domain, "Power");
+  EXPECT_EQ(readiness[7].state, "no engine");
+  const auto kpis = model.Kpis(view);
+  ASSERT_FALSE(kpis.empty());
+  EXPECT_EQ(kpis[0].label, "WNS");
+  EXPECT_EQ(kpis[0].value, "no data");
+  EXPECT_TRUE(model.WnsHistory().empty());
+}
+
+// U10 acceptance: the readiness matrix rows match the
+// models: Timing clean iff every scene's WNS >= 0, DRC/LVS
+// from the SignoffModel verdicts, Power "no engine"; the
+// headline KPIs carry the same numbers.
+TEST(AnalysisWindow, ReadinessAndKpisFollowModels) {
+  AnalysisTimingFixture fixture;
+  RegisterSignoffCommand(fixture.registry, kSignoffPayload,
+                         true);
+  MainWindow window(fixture.view);
+  AnalysisWindow* analysis = window.OpenAnalysisWindow();
+  ASSERT_TRUE(fixture.view.Dispatch("run_timing", {}).ok);
+  window.Refresh();
+  ASSERT_TRUE(fixture.view.Timing().Loaded());
+  ASSERT_TRUE(fixture.view.Signoff().Loaded());
+  const int timing = AnalysisReadinessRow(*analysis, "Timing");
+  ASSERT_NE(timing, -1);
+  EXPECT_EQ(analysis->ReadinessState(timing), "clean");
+  EXPECT_EQ(analysis->ReadinessDetail(timing),
+            "WNS 0.05 ns (scene func_tt)");
+  const int drc = AnalysisReadinessRow(*analysis, "DRC");
+  ASSERT_NE(drc, -1);
+  EXPECT_EQ(analysis->ReadinessState(drc), "clean");
+  const int lvs = AnalysisReadinessRow(*analysis, "LVS");
+  ASSERT_NE(lvs, -1);
+  EXPECT_EQ(analysis->ReadinessState(lvs), "failing");
+  const int antenna =
+      AnalysisReadinessRow(*analysis, "Antenna");
+  ASSERT_NE(antenna, -1);
+  EXPECT_EQ(analysis->ReadinessState(antenna), "clean");
+  const int power = AnalysisReadinessRow(*analysis, "Power");
+  ASSERT_NE(power, -1);
+  EXPECT_EQ(analysis->ReadinessState(power), "no engine");
+  EXPECT_NE(analysis->KpiText().find("WNS: 0.05 ns"),
+            std::string::npos);
+  // A violating run flips the Timing row.
+  fixture.wns = -0.25;
+  ASSERT_TRUE(fixture.view.Dispatch("run_timing", {}).ok);
+  window.Refresh();
+  EXPECT_EQ(analysis->ReadinessState(timing), "violating");
+  EXPECT_EQ(analysis->ReadinessDetail(timing),
+            "WNS -0.25 ns (scene func_tt)");
+}
+
+// U10 acceptance: the WNS history (the sparkline's points)
+// gains one point per run_timing with a changed WNS, and no
+// point for a re-run at the same WNS.
+TEST(AnalysisWindow, WnsHistoryGainsOnePointPerChangedRun) {
+  AnalysisTimingFixture fixture;
+  MainWindow window(fixture.view);
+  AnalysisWindow* analysis = window.OpenAnalysisWindow();
+  EXPECT_EQ(analysis->WnsPointCount(), 0);
+  ASSERT_TRUE(fixture.view.Dispatch("run_timing", {}).ok);
+  window.Refresh();
+  ASSERT_EQ(analysis->WnsPointCount(), 1);
+  EXPECT_DOUBLE_EQ(analysis->WnsPoint(0), 0.05);
+  ASSERT_TRUE(fixture.view.Dispatch("run_timing", {}).ok);
+  window.Refresh();
+  EXPECT_EQ(analysis->WnsPointCount(), 1);
+  fixture.wns = -0.25;
+  ASSERT_TRUE(fixture.view.Dispatch("run_timing", {}).ok);
+  window.Refresh();
+  ASSERT_EQ(analysis->WnsPointCount(), 2);
+  EXPECT_DOUBLE_EQ(analysis->WnsPoint(1), -0.25);
+}
+
+// U10 acceptance: opening the Analysis window and
+// dispatching from the Design window's console refreshes
+// both windows (the refresh fan-out).
+TEST(AnalysisWindow, DesignConsoleDispatchRefreshesBoth) {
+  AutoNavView fixture;
+  MainWindow window(fixture.view);
+  AnalysisWindow* analysis = window.OpenAnalysisWindow();
+  ASSERT_EQ(analysis->ChecklistCount(), 12);
+  EXPECT_EQ(analysis->ChecklistText(1), "Elaborate: Pending");
+  QLineEdit* entry = nullptr;
+  for (QLineEdit* candidate : window.findChildren<QLineEdit*>()) {
+    if (candidate->placeholderText() == "eos::elaborate") {
+      entry = candidate;
+    }
+  }
+  ASSERT_NE(entry, nullptr);
+  entry->setText("eos::elaborate");
+  QKeyEvent key_press(QEvent::KeyPress, Qt::Key_Return,
+                      Qt::NoModifier);
+  QApplication::sendEvent(entry, &key_press);
+  EXPECT_EQ(fixture.view.ElaborateStep(), StepStatus::kDone);
+  EXPECT_EQ(analysis->ChecklistText(1), "Elaborate: Done");
+}
+
+// U10: the Analysis window hides on close (the main
+// window's semantics) and reopening returns the same window
+// on the same session.
+TEST(AnalysisWindow, HideOnCloseReopensSameWindow) {
+  AutoNavView fixture;
+  MainWindow window(fixture.view);
+  AnalysisWindow* analysis = window.OpenAnalysisWindow();
+  ASSERT_TRUE(analysis->isVisible());
+  analysis->close();
+  EXPECT_FALSE(analysis->isVisible());
+  EXPECT_EQ(window.OpenAnalysisWindow(), analysis);
+  EXPECT_TRUE(analysis->isVisible());
+}
+
+// U10: the Design window's stepper row is gone (no button
+// carries a step text), and the Window menu carries the
+// Analysis action that opens the window.
+TEST(MainWindowFrame, NoStepperRowAndAnalysisMenuAction) {
+  AutoNavView fixture;
+  MainWindow window(fixture.view);
+  window.Refresh();
+  for (QPushButton* button :
+       window.findChildren<QPushButton*>()) {
+    const std::string text = button->text().toStdString();
+    EXPECT_EQ(text.find(": Pending"), std::string::npos) << text;
+    EXPECT_EQ(text.find(": Done"), std::string::npos) << text;
+  }
+  QAction* analysis_action =
+      AutoNavActionWithText(window, "Analysis");
+  ASSERT_NE(analysis_action, nullptr);
+  EXPECT_EQ(window.Analysis(), nullptr);
+  analysis_action->trigger();
+  ASSERT_NE(window.Analysis(), nullptr);
+  EXPECT_TRUE(window.Analysis()->isVisible());
 }
 
 // F7: the Timing rendering appends the Extraction section

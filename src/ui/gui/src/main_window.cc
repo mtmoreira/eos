@@ -35,6 +35,7 @@
 
 #include "eos/ui/gui.h"
 #include "eos/ui/issues.h"
+#include "analysis_window.h"
 #include "block_diagram.h"
 #include "code_editor_view.h"
 #include "find_dialog.h"
@@ -63,32 +64,15 @@ const int kIssuesTab = 4;
 const int kReportsTab = 5;
 const int kSessionTab = 6;
 
-// The transitional right column's tabs, in PanelsView's
-// construction order: 0 Clocks, 1 Signoff.
+// The transitional right column's tab, in PanelsView's
+// construction order: 0 Clocks (the Signoff tab moved to
+// the Analysis window in U10).
 const int kClocksTab = 0;
-const int kSignoffTab = 1;
 
 // The dock's tabs: 0 Console, 1 Log, 2 Inspector.
 const int kConsoleDock = 0;
 const int kLogDock = 1;
 const int kInspectorDock = 2;
-
-// The stepper's twelve steps in flow order (full-flow GUI
-// unit F11; ECO appended by unit F9): the three original
-// steps, then one per stage with a step contract, spelled as
-// the stage bar spelled them, with GDS export from its
-// contract's comment. ECO sits last: the list is state order,
-// not script order (the demo runs its ECO commands mid-flow;
-// see the F9 design, section 6.1).
-const char* kStepNames[12] = {"Read",    "Elaborate", "Generic synth",
-                              "Synthesis", "Floorplan", "Place",
-                              "CTS",     "Route",     "Extract",
-                              "Finish",  "GDS export", "ECO"};
-
-std::string StepText(const char* name, StepStatus status) {
-  return std::string(name) +
-         (status == StepStatus::kDone ? ": Done" : ": Pending");
-}
 
 // Finds the longest hierarchy path appearing in `line`,
 // walking the tree from `node`; empty when the line names no
@@ -114,97 +98,10 @@ MainWindow::MainWindow(SessionView& view, QWidget* parent)
 
   BuildMenus();
 
-  // Stepper: flow progress, state as text from the step
-  // contracts. A step click takes the user to the surface the
-  // retired stage bar's button showed (GUI refactor U1): the
-  // first three steps show their outputs (Read the Code
-  // Editor, Elaborate the Issues tab, Generic synth the
-  // Reports tab's Opt log), Synthesis shows Reports, CTS shows
-  // the right column's Clocks tab, Extract and ECO show Timing
-  // Paths, and the canvas steps activate the Layout tab with
-  // the same center flags their stage buttons set. Step buttons
-  // are always enabled: state is carried by the text, not by
-  // gating. The row leaves the window in U10, when the Analysis
-  // Summary checklist lands rendering the identical contracts
-  // (ruling Q1).
-  auto* stepper = new QWidget(root);
-  auto* stepper_layout = new QHBoxLayout(stepper);
-  for (int i = 0; i < 12; ++i) {
-    step_buttons_[i] = new QPushButton(kStepNames[i], stepper);
-    stepper_layout->addWidget(step_buttons_[i]);
-    connect(step_buttons_[i], &QPushButton::clicked, [this, i]() {
-      // The tab widgets are created below; clicks only happen
-      // after construction, so they are set by then.
-      switch (i) {
-        case 0:  // Read
-          ShowSubwindow(kCodeEditorTab);
-          break;
-        case 1:  // Elaborate
-          ShowSubwindow(kIssuesTab);
-          break;
-        case 2:  // Generic synth
-          ShowSubwindow(kReportsTab);
-          break;
-        case 3:  // Synthesis
-          ShowSubwindow(kReportsTab);
-          break;
-        case 4:  // Floorplan
-          view_.ShowPlacement(false);
-          view_.ShowRoute(false);
-          view_.ShowGds(false);
-          view_.ShowFloorplan(true);
-          physical_view_->ApplyStagePreset();
-          ShowSubwindow(kLayoutTab);
-          break;
-        case 5:  // Place
-          view_.ShowFloorplan(false);
-          view_.ShowRoute(false);
-          view_.ShowGds(false);
-          view_.ShowPlacement(true);
-          physical_view_->ApplyStagePreset();
-          ShowSubwindow(kLayoutTab);
-          break;
-        case 6:  // CTS
-          panels_->ShowTab(kClocksTab);
-          break;
-        case 7:  // Route
-          view_.ShowFloorplan(false);
-          view_.ShowPlacement(false);
-          view_.ShowGds(false);
-          view_.ShowRoute(true);
-          physical_view_->ApplyStagePreset();
-          ShowSubwindow(kLayoutTab);
-          break;
-        case 8:  // Extract
-          ShowSubwindow(kTimingPathsTab);
-          break;
-        case 9:   // Finish
-        case 10:  // GDS export
-          view_.ShowFloorplan(false);
-          view_.ShowPlacement(false);
-          view_.ShowRoute(false);
-          view_.ShowGds(true);
-          physical_view_->ApplyStagePreset();
-          ShowSubwindow(kLayoutTab);
-          break;
-        case 11:  // ECO
-          ShowSubwindow(kTimingPathsTab);
-          break;
-      }
-      Refresh();
-    });
-  }
-  stepper_layout->addStretch();
-  // Checkpoint indicator (U6): the current checkpoint path
-  // only, no compare UI. It sits at the right of the stepper
-  // row and refreshes with the step states.
-  checkpoint_label_ = new QLabel("Checkpoint: none", stepper);
-  stepper_layout->addWidget(checkpoint_label_);
-  layout->addWidget(stepper);
 
   // Middle row: hierarchy browser left (the permanent rail),
   // the seven subwindow tabs center, the transitional right
-  // column (Clocks and Signoff) right. The browser is U2; the
+  // column (Clocks) right. The browser is U2; the
   // Schematic tab is the block diagram for a non-leaf level
   // and the gate-level schematic for a leaf level, and
   // consumes the browser's selection. Clicking a block
@@ -299,10 +196,10 @@ MainWindow::MainWindow(SessionView& view, QWidget* parent)
   session_view_->SetActionCallback([this]() { Refresh(); });
   subwindows_->addTab(session_view_, "Session");
   middle->addWidget(subwindows_);
-  // Right column: the Clocks and Signoff panels, hosted
-  // transitionally until they move to the Analysis window
-  // (U10/U11). A schematic breadcrumb click refreshes the
-  // window through the action callback.
+  // Right column: the Clocks panel, hosted transitionally
+  // until it moves to the Analysis window (U11; Signoff
+  // moved in U10). A schematic breadcrumb click refreshes
+  // the window through the action callback.
   panels_ = new PanelsView(view_, middle);
   middle->addWidget(panels_);
   middle->setStretchFactor(1, 1);
@@ -389,6 +286,13 @@ MainWindow::MainWindow(SessionView& view, QWidget* parent)
 
   status_label_ = new QLabel(this);
   statusBar()->addWidget(status_label_, 1);
+  // Checkpoint indicator (U6): the current checkpoint path
+  // only, no compare UI. It sat at the right of the stepper
+  // row until U10 folded that row into the Analysis Summary
+  // checklist; the status bar hosts it now, and Refresh
+  // keeps its text current.
+  checkpoint_label_ = new QLabel("Checkpoint: none", this);
+  statusBar()->addPermanentWidget(checkpoint_label_);
 
   setCentralWidget(root);
   setWindowTitle("EOS Elaboration");
@@ -485,6 +389,15 @@ void MainWindow::BuildMenus() {
     });
     window_menu->addAction(action);
   }
+  window_menu->addSeparator();
+  // Analysis (U10): the second top-level window, sharing
+  // the session. It is a window of its own, not a
+  // subwindow tab, so it stands apart from the seven
+  // subwindow actions above.
+  auto* analysis_action = new QAction("Analysis", this);
+  connect(analysis_action, &QAction::triggered,
+          [this]() { OpenAnalysisWindow(); });
+  window_menu->addAction(analysis_action);
 }
 
 FindDialog* MainWindow::OpenFindDialog() {
@@ -652,7 +565,8 @@ void MainWindow::Refresh() {
   // refreshes below render them. Destinations name subwindow
   // tabs since U1 (the stage bar's retirement): synthesis
   // results live in Reports, the clock network in the right
-  // column's Clocks tab, signoff in its Signoff tab.
+  // column's Clocks tab, signoff in the Analysis window's
+  // Signoff tab.
   switch (view_.TakeNavigation()) {
     case SessionView::ResultDestination::kNone:
       break;
@@ -676,7 +590,7 @@ void MainWindow::Refresh() {
       ShowSubwindow(kReportsTab);
       break;
     case SessionView::ResultDestination::kSignoff:
-      panels_->ShowTab(kSignoffTab);
+      OpenAnalysisWindow()->ShowSignoff();
       break;
     case SessionView::ResultDestination::kCenter:
       ShowSubwindow(kLayoutTab);
@@ -736,7 +650,10 @@ void MainWindow::Refresh() {
   }
   physical_was_showing_ = physical_showing;
   panels_->Refresh();
-  RefreshSteps();
+  const std::string& checkpoint = view_.CheckpointName();
+  checkpoint_label_->setText(QString::fromStdString(
+      checkpoint.empty() ? "Checkpoint: none"
+                         : "Checkpoint: " + checkpoint));
   issues_view_->Refresh();
   reports_view_->Refresh();
   session_view_->Refresh();
@@ -746,22 +663,93 @@ void MainWindow::Refresh() {
   RefreshStatusBar();
   RefreshConsole();
   RefreshLogWindow();
+  // Refresh fan-out (U10): the Analysis window shares the
+  // session, so it refreshes with this window, after the
+  // session refreshes above have rebuilt the models its
+  // model observes (RefreshTiming among them, which the WNS
+  // history keys on).
+  if (analysis_window_ != nullptr) analysis_window_->Refresh();
 }
 
-void MainWindow::RefreshSteps() {
-  const StepStatus states[12] = {
-      view_.ReadStep(),      view_.ElaborateStep(), view_.GenericStep(),
-      view_.SynthesisStep(), view_.FloorplanStep(), view_.PlacementStep(),
-      view_.CtsStep(),       view_.RouteStep(),     view_.ExtractStep(),
-      view_.FinishStep(),    view_.GdsStep(),       view_.EcoStep()};
-  for (int i = 0; i < 12; ++i) {
-    step_buttons_[i]->setText(
-        QString::fromStdString(StepText(kStepNames[i], states[i])));
+MainWindow::~MainWindow() { delete analysis_window_; }
+
+AnalysisWindow* MainWindow::OpenAnalysisWindow() {
+  if (analysis_window_ == nullptr) {
+    analysis_window_ = new AnalysisWindow(view_);
+    analysis_window_->SetNavigateCallback(
+        [this](int step) { ShowStepSurface(step); });
   }
-  const std::string& checkpoint = view_.CheckpointName();
-  checkpoint_label_->setText(QString::fromStdString(
-      checkpoint.empty() ? "Checkpoint: none"
-                         : "Checkpoint: " + checkpoint));
+  analysis_window_->Refresh();
+  analysis_window_->ShowAgain();
+  return analysis_window_;
+}
+
+void MainWindow::ShowStepSurface(int step) {
+  // The retired stepper buttons' destinations (GUI refactor
+  // U1), kept verbatim when the stepper folded into the
+  // Analysis Summary checklist (U10, ruling Q1): the
+  // checklist's rows invoke this through the navigate
+  // callback. The tab widgets exist by the time a row can
+  // be activated, as they did before a button could be
+  // clicked. Step buttons were always enabled: state is
+  // carried by the checklist text, not by gating.
+  switch (step) {
+    case 0:  // Read
+      ShowSubwindow(kCodeEditorTab);
+      break;
+    case 1:  // Elaborate
+      ShowSubwindow(kIssuesTab);
+      break;
+    case 2:  // Generic synth
+      ShowSubwindow(kReportsTab);
+      break;
+    case 3:  // Synthesis
+      ShowSubwindow(kReportsTab);
+      break;
+    case 4:  // Floorplan
+      view_.ShowPlacement(false);
+      view_.ShowRoute(false);
+      view_.ShowGds(false);
+      view_.ShowFloorplan(true);
+      physical_view_->ApplyStagePreset();
+      ShowSubwindow(kLayoutTab);
+      break;
+    case 5:  // Place
+      view_.ShowFloorplan(false);
+      view_.ShowRoute(false);
+      view_.ShowGds(false);
+      view_.ShowPlacement(true);
+      physical_view_->ApplyStagePreset();
+      ShowSubwindow(kLayoutTab);
+      break;
+    case 6:  // CTS
+      panels_->ShowTab(kClocksTab);
+      break;
+    case 7:  // Route
+      view_.ShowFloorplan(false);
+      view_.ShowPlacement(false);
+      view_.ShowGds(false);
+      view_.ShowRoute(true);
+      physical_view_->ApplyStagePreset();
+      ShowSubwindow(kLayoutTab);
+      break;
+    case 8:  // Extract
+      ShowSubwindow(kTimingPathsTab);
+      break;
+    case 9:   // Finish
+    case 10:  // GDS export
+      view_.ShowFloorplan(false);
+      view_.ShowPlacement(false);
+      view_.ShowRoute(false);
+      view_.ShowGds(true);
+      physical_view_->ApplyStagePreset();
+      ShowSubwindow(kLayoutTab);
+      break;
+    case 11:  // ECO
+      ShowSubwindow(kTimingPathsTab);
+      break;
+  }
+  Refresh();
 }
 
 void MainWindow::RefreshHosts() {
