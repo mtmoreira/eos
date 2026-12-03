@@ -1,10 +1,12 @@
 // gui: the right panels widget (Qt only).
 //
 // Since GUI refactor U1 this widget is the main window's
-// transitional right column: it keeps the Clocks and Signoff
-// tabs only, until they move to the Analysis window (U10/U11)
-// and the widget is deleted. The other six tabs moved to the
-// subwindow tabs and the dock Log in U1 (design section 4).
+// transitional right column. It kept the Clocks and Signoff
+// tabs until U10 moved Signoff to the Analysis window; only
+// Clocks remains, until it moves to Analysis Timing Closure
+// and the widget is deleted in U11. The other six tabs moved
+// to the subwindow tabs and the dock Log in U1 (design
+// section 4).
 #include "panels_view.h"
 
 #include <QPlainTextEdit>
@@ -15,7 +17,6 @@
 #include <string>
 
 #include "eos/ui/gui.h"
-#include "eos/ui/signoff.h"
 
 namespace eos::ui {
 
@@ -209,147 +210,6 @@ std::string RenderCts(const CtsModel& model) {
   return out;
 }
 
-// The Signoff tab's Finish section (full-flow GUI unit
-// F8): the recorded finish run and, once an export exists,
-// the recorded export, appended after the signoff verdicts
-// in their own labeled block. F8 renders no verdict of its
-// own (D14): the section reports the two records, nothing
-// more. Each half renders its not-run-yet line while its
-// record is empty, so the section never implies a run that
-// has not happened.
-
-
-std::string RenderFinish(const FinishModel& finish,
-                         const GdsModel& gds) {
-  std::string out = "\nFinish:\n";
-  if (!finish.Loaded()) {
-    out += "  (no finish run yet: run eos::finish first)\n";
-  } else {
-    out += "  fillers " + std::to_string(finish.Fillers()) +
-           ", grid shapes " + std::to_string(finish.GridShapes()) +
-           ", metal fills " + std::to_string(finish.MetalFills()) +
-           ", pdn " + (finish.Pdn() ? "true" : "false") + "\n";
-  }
-  if (!gds.Loaded()) {
-    out += "  (no GDS exported yet: run eos::write_gds first)\n";
-  } else {
-    out += "  GDS: " + gds.Path() + " (" +
-           std::to_string(gds.Size()) + " bytes), " +
-           std::to_string(gds.Structures()) + " structures, " +
-           std::to_string(gds.Instances()) + " instances, library " +
-           gds.Library() + "\n";
-  }
-  return out;
-}
-
-std::string IssueKindText(const std::string& kind) {
-  if (kind == "extraction_artifact") return "extraction artifact";
-  if (kind == "resolved_artifact") {
-    return "resolved as an extraction artifact";
-  }
-  return kind;
-}
-
-std::string RenderSignoff(const SignoffModel& signoff) {
-  if (!signoff.Loaded()) {
-    return "(no signoff verdicts yet: run eos::signoff_summary first)";
-  }
-  std::string out;
-  if (signoff.Stale()) {
-    out += "STALE: the design changed since these verdicts were "
-           "recorded. Re-run the checks and refresh.\n";
-  }
-  out += "DRC: ";
-  out += signoff.DrcPass() ? "PASS" : "FAIL";
-  out += ", " + std::to_string(signoff.DrcViolations()) +
-         " violations in " + std::to_string(signoff.DrcCategories()) +
-         " categories (";
-  out += signoff.DrcSource() == "intree" ? "live-database"
-                                         : signoff.PvReport();
-  out += ")\n";
-  for (const SignoffDrcFamily& family : signoff.DrcFamilies()) {
-    out += "  " + family.family + ": " +
-           std::to_string(family.categories) + " categories, " +
-           std::to_string(family.violations) + " violations\n";
-  }
-  for (const SignoffDrcViolation& violation :
-       signoff.DrcViolationList()) {
-    out += "  " + violation.check + " " + violation.layer + " " +
-           violation.net + " " + violation.detail + " bbox " +
-           std::to_string(violation.x1) + "," +
-           std::to_string(violation.y1) + "," +
-           std::to_string(violation.x2) + "," +
-           std::to_string(violation.y2) + "\n";
-  }
-  if (signoff.LvsSource() == "intree") {
-    out += "LVS (connectivity, in-tree): ";
-    out += signoff.LvsPass() ? "PASS" : "FAIL";
-    out += ", " + std::to_string(signoff.LvsMismatches()) +
-           " mismatches, " +
-           std::to_string(signoff.LvsNetsCompared()) +
-           " nets compared, " +
-           std::to_string(signoff.LvsPinsCompared()) +
-           " pins compared (live-database)\n";
-    for (const char* kind : {"open", "short", "floating"}) {
-      out += "  " + std::string(kind) + ": " +
-             std::to_string(signoff.LvsKindCount(kind)) +
-             " mismatches\n";
-    }
-    for (const SignoffLvsMismatch& mismatch :
-         signoff.LvsMismatchList()) {
-      out += "  " + mismatch.kind + " net=" + mismatch.net;
-      if (mismatch.kind == "open") {
-        out += " pin=" + mismatch.pin;
-      } else if (mismatch.kind == "short") {
-        out += " other_net=" + mismatch.other_net +
-               " layer=" + mismatch.layer;
-      } else {
-        out += " layer=" + mismatch.layer;
-      }
-      out += " bbox " + std::to_string(mismatch.x1) + "," +
-             std::to_string(mismatch.y1) + "," +
-             std::to_string(mismatch.x2) + "," +
-             std::to_string(mismatch.y2) + "\n";
-    }
-  } else {
-    out += "LVS: ";
-    out += signoff.LvsPass() ? "PASS" : "NOT CLEAN";
-    out += " (" + signoff.PvReport() + ", " + signoff.LvsReport() + ")\n";
-    for (const SignoffLvsPath& path : signoff.LvsPaths()) {
-      out += "  " + path.path + ": " +
-             std::to_string(path.classes_equivalent) + " of " +
-             std::to_string(path.classes_compared) +
-             " classes equivalent";
-      if (path.has_fingers) {
-        out += ", " + std::to_string(path.fingers_extracted) +
-               " fingers vs " + std::to_string(path.fingers_reference);
-      }
-      out += path.pass ? ": PASS\n" : ": NOT CLEAN\n";
-    }
-    for (const SignoffLvsIssue& issue : signoff.LvsIssues()) {
-      out += "  " + issue.issue + " (" + issue.path + "): " +
-             IssueKindText(issue.kind);
-      if (issue.cell != "none") out += ", " + issue.cell;
-      out += "\n";
-    }
-    if (signoff.HasResidual()) {
-      const SignoffLvsResidual& residual = signoff.Residual();
-      out += "  Residual (magic): " + residual.cell + ", " +
-             std::to_string(residual.transistors) + " transistors in " +
-             std::to_string(residual.instances) + " instances, cause " +
-             residual.cause + "\n";
-    }
-  }
-  out += "Antenna: ";
-  out += signoff.AntennaPass() ? "PASS" : "FAIL";
-  out += ", " + std::to_string(signoff.AntennaNetViolations()) +
-         " net violations, " +
-         std::to_string(signoff.AntennaPinViolations()) +
-         " pin violations (" + signoff.PvReport() + ")\n";
-  out += "Fingerprint: " + signoff.Fingerprint() + "\n";
-  return out;
-}
-
 QPlainTextEdit* AddTab(QTabWidget* tabs, const char* name) {
   auto* edit = new QPlainTextEdit(tabs);
   edit->setReadOnly(true);
@@ -362,7 +222,6 @@ QPlainTextEdit* AddTab(QTabWidget* tabs, const char* name) {
 PanelsView::PanelsView(SessionView& view, QWidget* parent)
     : QTabWidget(parent), view_(view) {
   clocks_ = AddTab(this, "Clocks");
-  signoff_ = AddTab(this, "Signoff");
   // No Schematic tab here: the schematic lives in the center
   // panel when the diagram level is a leaf. An issue click
   // highlights the offending gate there through the highlight
@@ -374,9 +233,6 @@ void PanelsView::Refresh() {
   clocks_->setPlainText(QString::fromStdString(
       RenderClockNetwork(view_.ClockNetwork()) +
       RenderCts(view_.Cts())));
-  signoff_->setPlainText(QString::fromStdString(
-      RenderSignoff(view_.Signoff()) +
-      RenderFinish(view_.Finish(), view_.Gds())));
 }
 
 void PanelsView::ShowTab(int index) {
