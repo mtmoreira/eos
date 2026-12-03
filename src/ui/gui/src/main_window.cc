@@ -44,6 +44,7 @@
 #include "physical_view.h"
 #include "reports_view.h"
 #include "schematic_view.h"
+#include "session_view.h"
 #include "timing_paths_view.h"
 
 namespace eos::ui {
@@ -87,34 +88,6 @@ const char* kStepNames[12] = {"Read",    "Elaborate", "Generic synth",
 std::string StepText(const char* name, StepStatus status) {
   return std::string(name) +
          (status == StepStatus::kDone ? ": Done" : ": Pending");
-}
-
-// The Session tab's transitional host (until U9): the
-// checkpoint state and which stage records the session holds,
-// read from the step contracts and the models' Loaded states.
-std::string RenderSessionHost(const SessionView& view) {
-  std::string out = "Checkpoint: ";
-  out += view.CheckpointName().empty() ? "none" : view.CheckpointName();
-  out += "\n\nStage records:\n";
-  const auto line = [&out](const char* name, bool present) {
-    out += "  ";
-    out += name;
-    out += present ? ": recorded\n" : ": not recorded\n";
-  };
-  line("Read", view.ReadStep() == StepStatus::kDone);
-  line("Elaborate", view.ElaborateStep() == StepStatus::kDone);
-  line("Generic synth", view.GenericStep() == StepStatus::kDone);
-  line("Synthesis", view.SynthesisStep() == StepStatus::kDone);
-  line("Floorplan", view.Floorplan().Loaded());
-  line("Place", view.Placement().Loaded());
-  line("CTS", view.Cts().Loaded());
-  line("Route", view.Route().Loaded());
-  line("Extract", view.Extract().Loaded());
-  line("Finish", view.Finish().Loaded());
-  line("GDS export", view.Gds().Loaded());
-  line("ECO", view.Eco().Loaded());
-  line("Signoff", view.Signoff().Loaded());
-  return out;
 }
 
 // Finds the longest hierarchy path appearing in `line`,
@@ -316,10 +289,15 @@ MainWindow::MainWindow(SessionView& view, QWidget* parent)
   reports_view_ = new ReportsView(view_, subwindows_);
   reports_view_->SetActionCallback([this]() { Refresh(); });
   subwindows_->addTab(reports_view_, "Reports");
-  // Session tab: the transitional session host until U9.
-  session_host_ = new QPlainTextEdit(subwindows_);
-  session_host_->setReadOnly(true);
-  subwindows_->addTab(session_host_, "Session");
+  // Session tab: the real Session subwindow (GUI refactor
+  // U9): the project summary, the stage-record presence
+  // grid, the checkpoint state with save/restore, and the
+  // ECO closure record. It replaced the transitional session
+  // host, whose checkpoint and presence lines the grid now
+  // renders from the same sources.
+  session_view_ = new SessionStateView(view_, subwindows_);
+  session_view_->SetActionCallback([this]() { Refresh(); });
+  subwindows_->addTab(session_view_, "Session");
   middle->addWidget(subwindows_);
   // Right column: the Clocks and Signoff panels, hosted
   // transitionally until they move to the Analysis window
@@ -582,6 +560,8 @@ IssuesView* MainWindow::Issues() const { return issues_view_; }
 
 ReportsView* MainWindow::Reports() const { return reports_view_; }
 
+SessionStateView* MainWindow::Session() const { return session_view_; }
+
 int MainWindow::CurrentRightTab() const {
   return panels_->currentIndex();
 }
@@ -759,6 +739,7 @@ void MainWindow::Refresh() {
   RefreshSteps();
   issues_view_->Refresh();
   reports_view_->Refresh();
+  session_view_->Refresh();
   subwindows_->setTabText(
       kIssuesTab, QString::fromStdString(issues_view_->TabText()));
   RefreshHosts();
@@ -784,8 +765,6 @@ void MainWindow::RefreshSteps() {
 }
 
 void MainWindow::RefreshHosts() {
-  session_host_->setPlainText(
-      QString::fromStdString(RenderSessionHost(view_)));
   inspector_->setPlainText(
       QString::fromStdString(view_.Inspector().Text()));
 }
