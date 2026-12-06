@@ -41,7 +41,6 @@
 #include "find_dialog.h"
 #include "hierarchy_browser.h"
 #include "issues_view.h"
-#include "panels_view.h"
 #include "physical_view.h"
 #include "reports_view.h"
 #include "schematic_view.h"
@@ -63,11 +62,6 @@ const int kTimingPathsTab = 3;
 const int kIssuesTab = 4;
 const int kReportsTab = 5;
 const int kSessionTab = 6;
-
-// The transitional right column's tab, in PanelsView's
-// construction order: 0 Clocks (the Signoff tab moved to
-// the Analysis window in U10).
-const int kClocksTab = 0;
 
 // The dock's tabs: 0 Console, 1 Log, 2 Inspector.
 const int kConsoleDock = 0;
@@ -99,9 +93,11 @@ MainWindow::MainWindow(SessionView& view, QWidget* parent)
   BuildMenus();
 
 
-  // Middle row: hierarchy browser left (the permanent rail),
-  // the seven subwindow tabs center, the transitional right
-  // column (Clocks) right. The browser is U2; the
+  // Middle row: hierarchy browser left (the permanent rail)
+  // and the seven subwindow tabs center. (The transitional
+  // right column that hosted the Clocks tab until U11 is
+  // gone; the Clocks surface lives in the Analysis window's
+  // Timing Closure tab now.) The browser is U2; the
   // Schematic tab is the block diagram for a non-leaf level
   // and the gate-level schematic for a leaf level, and
   // consumes the browser's selection. Clicking a block
@@ -196,12 +192,6 @@ MainWindow::MainWindow(SessionView& view, QWidget* parent)
   session_view_->SetActionCallback([this]() { Refresh(); });
   subwindows_->addTab(session_view_, "Session");
   middle->addWidget(subwindows_);
-  // Right column: the Clocks panel, hosted transitionally
-  // until it moves to the Analysis window (U11; Signoff
-  // moved in U10). A schematic breadcrumb click refreshes
-  // the window through the action callback.
-  panels_ = new PanelsView(view_, middle);
-  middle->addWidget(panels_);
   middle->setStretchFactor(1, 1);
   layout->addWidget(middle, 1);
 
@@ -475,10 +465,6 @@ ReportsView* MainWindow::Reports() const { return reports_view_; }
 
 SessionStateView* MainWindow::Session() const { return session_view_; }
 
-int MainWindow::CurrentRightTab() const {
-  return panels_->currentIndex();
-}
-
 int MainWindow::CurrentDockTab() const { return dock_->currentIndex(); }
 
 std::string MainWindow::StatusText() const {
@@ -564,9 +550,10 @@ void MainWindow::Refresh() {
   // already left. The tab and center flags are set before the
   // refreshes below render them. Destinations name subwindow
   // tabs since U1 (the stage bar's retirement): synthesis
-  // results live in Reports, the clock network in the right
-  // column's Clocks tab, signoff in the Analysis window's
-  // Signoff tab.
+  // results live in Reports, the clock network in the
+  // Analysis window's Timing Closure tab (U11; it was the
+  // right column's Clocks tab until that column retired),
+  // signoff in the Analysis window's Signoff tab.
   switch (view_.TakeNavigation()) {
     case SessionView::ResultDestination::kNone:
       break;
@@ -584,7 +571,7 @@ void MainWindow::Refresh() {
       ShowSubwindow(kTimingPathsTab);
       break;
     case SessionView::ResultDestination::kClocks:
-      panels_->ShowTab(kClocksTab);
+      OpenAnalysisWindow()->ShowTiming();
       break;
     case SessionView::ResultDestination::kOptLog:
       ShowSubwindow(kReportsTab);
@@ -649,7 +636,6 @@ void MainWindow::Refresh() {
     ShowSubwindow(kLayoutTab);
   }
   physical_was_showing_ = physical_showing;
-  panels_->Refresh();
   const std::string& checkpoint = view_.CheckpointName();
   checkpoint_label_->setText(QString::fromStdString(
       checkpoint.empty() ? "Checkpoint: none"
@@ -678,6 +664,26 @@ AnalysisWindow* MainWindow::OpenAnalysisWindow() {
     analysis_window_ = new AnalysisWindow(view_);
     analysis_window_->SetNavigateCallback(
         [this](int step) { ShowStepSurface(step); });
+    // The Timing Closure tab's near-critical paths
+    // cross-probe (U11): activating a path row locates its
+    // endpoint pin through the session's generalized
+    // Locate, exactly as a Find pin result does, and lands
+    // on the Schematic surface of the Design window.
+    analysis_window_->SetLocateCallback(
+        [this](const std::string& endpoint) {
+          const std::size_t slash = endpoint.rfind('/');
+          if (slash == std::string::npos || slash == 0 ||
+              slash + 1 >= endpoint.size()) {
+            return;
+          }
+          if (!view_.LocatePin(endpoint.substr(0, slash),
+                               endpoint.substr(slash + 1))) {
+            return;
+          }
+          ShowSubwindow(kSchematicTab);
+          ShowAgain();
+          Refresh();
+        });
   }
   analysis_window_->Refresh();
   analysis_window_->ShowAgain();
@@ -723,7 +729,7 @@ void MainWindow::ShowStepSurface(int step) {
       ShowSubwindow(kLayoutTab);
       break;
     case 6:  // CTS
-      panels_->ShowTab(kClocksTab);
+      OpenAnalysisWindow()->ShowTiming();
       break;
     case 7:  // Route
       view_.ShowFloorplan(false);

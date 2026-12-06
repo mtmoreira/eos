@@ -6,12 +6,14 @@
 //
 // The frame (GUI refactor U1, design sections 2.1 and 4): a menu
 // bar (File, Edit, View, Window); a middle splitter with the
-// hierarchy browser as the permanent left rail, the seven
+// hierarchy browser as the permanent left rail and the seven
 // subwindow tabs in the center (Code Editor, Schematic, Layout,
-// Timing Paths, Issues, Reports, Session), and the transitional
-// right column (PanelsView's Clocks tab, deleted with PanelsView
-// in U11); a bottom dock with Console, Log, and Inspector tabs;
-// and a status bar. The pre-U1 stage bar is retired: its
+// Timing Paths, Issues, Reports, Session); a bottom dock with
+// Console, Log, and Inspector tabs; and a status bar. The
+// transitional right column (the Clocks tab, the last of the
+// pre-U1 panels) was deleted in U11 when the Clocks surface
+// moved to the Analysis window's Timing Closure tab. The
+// pre-U1 stage bar is retired: its
 // navigation is subsumed by dispatch-driven auto-navigation to
 // the subwindow tabs, and its enablement facts survive as the
 // SessionView step contracts. The twelve-step stepper row that
@@ -49,7 +51,6 @@ class CodeEditorView;
 class FindDialog;
 class HierarchyBrowser;
 class IssuesView;
-class PanelsView;
 class PhysicalView;
 class ReportsView;
 class SchematicView;
@@ -74,17 +75,17 @@ class MainWindow : public QMainWindow {
   // earlier reappears on the same session.
   void ShowAgain();
 
-  // Test seams: the current subwindow tab index, the current
-  // right-column tab index, and the current dock tab index,
-  // for unit tests to assert auto-navigation without driving
-  // the window's menus. Defined out of line in main_window.cc:
-  // the bodies call into the tab widgets, which are only
-  // forward-declared here. (The pre-U1 stage-button enablement
-  // seams retired with the stage bar; the enablement facts
-  // are the SessionView step contracts and Loaded() states,
-  // which the tests assert on the view directly.)
+  // Test seams: the current subwindow tab index and the
+  // current dock tab index, for unit tests to assert
+  // auto-navigation without driving the window's menus.
+  // Defined out of line in main_window.cc: the bodies call
+  // into the tab widgets, which are only forward-declared
+  // here. (The pre-U1 stage-button enablement seams retired
+  // with the stage bar, and the right-column tab seam
+  // retired with the right column in U11; the enablement
+  // facts are the SessionView step contracts and Loaded()
+  // states, which the tests assert on the view directly.)
   int CurrentTab() const;
-  int CurrentRightTab() const;
   int CurrentDockTab() const;
 
   // The status bar's selection text and the Inspector dock
@@ -100,9 +101,11 @@ class MainWindow : public QMainWindow {
 
   // Opens the Analysis window (Window > Analysis, U10):
   // creates it on first use, wires its checklist navigation
-  // to ShowStepSurface, refreshes it, and shows it. Returned
-  // so unit tests can drive the checklist, readiness matrix,
-  // sparkline, and signoff cards through the real window.
+  // to ShowStepSurface and its near-critical paths' locate
+  // to the session's pin locate (U11), refreshes it, and
+  // shows it. Returned so unit tests can drive the
+  // checklist, readiness matrix, sparkline, signoff cards,
+  // and Timing Closure tab through the real window.
   AnalysisWindow* OpenAnalysisWindow();
 
   // The Analysis window, or null while it has never been
@@ -206,7 +209,6 @@ class MainWindow : public QMainWindow {
   HierarchyBrowser* browser_ = nullptr;
   SchematicView* schematic_view_ = nullptr;
   PhysicalView* physical_view_ = nullptr;
-  PanelsView* panels_ = nullptr;
   // The seven subwindow tabs and the three dock tabs.
   QTabWidget* subwindows_ = nullptr;
   QTabWidget* dock_ = nullptr;

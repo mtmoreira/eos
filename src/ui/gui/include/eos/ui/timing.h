@@ -201,6 +201,33 @@ struct TimingQorDrc {
   std::string worst_slack;
 };
 
+// One endpoint's slack (GUI refactor U11): the scene, the
+// check (setup today), the endpoint pin, and its worst slack
+// across the check's path groups, as the payload's token.
+// Rows arrive worst-first, capped per scene (see
+// TimingEndpointSummary).
+struct TimingEndpointSlack {
+  std::string scene;
+  std::string check;
+  std::string pin;
+  std::string slack;
+};
+
+// One scene's endpoint-slack summary (GUI refactor U11): the
+// check, the total endpoint count in the scene's groups, how
+// many rows the payload carries (shown), and the cap the
+// producer applied. shown is the smaller of total and cap;
+// the histogram the Analysis window draws buckets the shown
+// rows and labels itself with the total and the cap, so a
+// capped distribution never reads as the whole one.
+struct TimingEndpointSummary {
+  std::string scene;
+  std::string check;
+  std::size_t total = 0;
+  std::size_t shown = 0;
+  std::size_t cap = 0;
+};
+
 class TimingModel {
  public:
   // Parses a timing_summary payload: a "source=<verilog|odb>
@@ -211,8 +238,10 @@ class TimingModel {
   // five "scene=... class=" violator rows (one per class),
   // "path" rows each optionally followed by its "point" rows,
   // a "scene=... waivers_unmatched=" line, "coverage" totals
-  // and per-type rows, and "qor" scalar, group, cell, and DRC
-  // rows. A scene-referencing row must name a scene the payload
+  // and per-type rows, "qor" scalar, group, cell, and DRC
+  // rows, and (GUI refactor U11) one "endpoints" summary line
+  // per scene followed by its "endpoint" rows, whose count
+  // must equal the summary's shown count. A scene-referencing row must name a scene the payload
   // already summarized, and the header's scene count must match
   // the summary rows. A point row must follow the path it
   // belongs to (same scene, check, endpoint) with its index
@@ -253,6 +282,12 @@ class TimingModel {
   }
   const std::vector<TimingQorCell>& QorCells() const { return qor_cells_; }
   const std::vector<TimingQorDrc>& QorDrcs() const { return qor_drcs_; }
+  const std::vector<TimingEndpointSlack>& Endpoints() const {
+    return endpoints_;
+  }
+  const std::vector<TimingEndpointSummary>& EndpointSummaries() const {
+    return endpoint_summaries_;
+  }
   const std::vector<TimingWaiversUnmatched>& WaiversUnmatched() const {
     return waivers_unmatched_;
   }
@@ -273,6 +308,8 @@ class TimingModel {
   std::vector<TimingQorGroup> qor_groups_;
   std::vector<TimingQorCell> qor_cells_;
   std::vector<TimingQorDrc> qor_drcs_;
+  std::vector<TimingEndpointSlack> endpoints_;
+  std::vector<TimingEndpointSummary> endpoint_summaries_;
   std::vector<TimingWaiversUnmatched> waivers_unmatched_;
 };
 
