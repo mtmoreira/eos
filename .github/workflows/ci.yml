@@ -62,7 +62,7 @@ jobs:
           mkdir -p "$HOME/or-tools"
           tar -xzf /tmp/or-tools.tar.gz -C "$HOME/or-tools" --strip-components=1
       - name: Configure
-        run: cmake -S . -B build -DEOS_BUILD_TESTS=ON -DCMAKE_PREFIX_PATH="$HOME/or-tools"
+        run: cmake -S . -B build -DEOS_BUILD_TESTS=ON -DCMAKE_BUILD_TYPE=Release -DCMAKE_PREFIX_PATH="$HOME/or-tools"
       - name: Build
         run: |
           set -o pipefail
