@@ -338,112 +338,24 @@ target_compile_definitions(eda_ui_registry_unit_test
     EOS_MOCK_PDK_DIR="${CMAKE_CURRENT_SOURCE_DIR}/../../src/pd/rsz/tests/mock"
     EOS_DEMO_SYNTH_DIR="${CMAKE_CURRENT_SOURCE_DIR}/../../demo/synth"
     EOS_CLOCKED_DEMO_DIR="${CMAKE_CURRENT_SOURCE_DIR}/../../demo/clocked")
-add_test(NAME ui.registry COMMAND eda_ui_registry_unit_test
-  --gtest_filter=-CoreCommands.RouteRunsClockedDemoEndToEnd:CoreCommands.RouteSummaryReportsRecordedRun:CoreCommands.RouteRerunReplacesRecord:CoreCommands.RouteLeavesClockViewUnchanged:CoreCommands.RouteRunTimingAgreesWithRouteSlack:CoreCommands.RouteLeavesPlaceAndCtsRecordsAlone:CoreCommands.ExtractRunsClockedDemoEndToEnd:CoreCommands.ExtractSummaryReportsRecordedRun:CoreCommands.ExtractRerunReplacesRecord:CoreCommands.ExtractRunTimingAgreesWithExtractSlack:CoreCommands.ExtractedStaComparesAgainstEstimated:CoreCommands.ExtractPreservesRoutedWiresEndToEnd:CoreCommands.FinishRunsClockedDemoEndToEnd:CoreCommands.FinishSummaryReportsRecordedRuns:CoreCommands.FinishRerunReplacesRecords:CoreCommands.FinishLeavesEarlierRecordsAlone:CoreCommands.GdsRoundTripMatchesExportRecord:CoreCommands.RestoreClearsStageRecords:CoreCommands.EcoRunsClockedDemoEndToEnd:CoreCommands.LvsRunsClockedDemoEndToEnd)
-# F6 (design section 14): the six clocked route tests each run in
-# their own process. The vendored Yosys kernel orders cells by
-# IdString pool index, a process-global assigned in first-internment
-# order with no reset between designs, so a synth run's output
-# depends on which tests ran earlier in the same process; in the
-# shared ui.registry process the clocked route's detailed router
-# saw a different placement and stalled (40 first-iteration
-# violations in-suite vs 24 fresh, stuck at 2). A fresh process per
-# test reproduces the standalone numbers exactly. The tests stay in
-# this binary; only their ctest entries are separate.
-add_test(NAME ui.registry.route.end_to_end
-  COMMAND eda_ui_registry_unit_test
-    --gtest_filter=CoreCommands.RouteRunsClockedDemoEndToEnd)
-add_test(NAME ui.registry.route.summary
-  COMMAND eda_ui_registry_unit_test
-    --gtest_filter=CoreCommands.RouteSummaryReportsRecordedRun)
-add_test(NAME ui.registry.route.rerun
-  COMMAND eda_ui_registry_unit_test
-    --gtest_filter=CoreCommands.RouteRerunReplacesRecord)
-add_test(NAME ui.registry.route.clock_view
-  COMMAND eda_ui_registry_unit_test
-    --gtest_filter=CoreCommands.RouteLeavesClockViewUnchanged)
-add_test(NAME ui.registry.route.timing_posture
-  COMMAND eda_ui_registry_unit_test
-    --gtest_filter=CoreCommands.RouteRunTimingAgreesWithRouteSlack)
-add_test(NAME ui.registry.route.records
-  COMMAND eda_ui_registry_unit_test
-    --gtest_filter=CoreCommands.RouteLeavesPlaceAndCtsRecordsAlone)
-# F7 (design section 7): the five clocked extract tests each run
-# in their own process, for the same reason as the F6 route
-# entries above: they run the full synth-to-route chain and
-# assert fresh-process-exact counts and slack agreements. The
-# tests stay in this binary; only their ctest entries are
-# separate.
-add_test(NAME ui.registry.extract.end_to_end
-  COMMAND eda_ui_registry_unit_test
-    --gtest_filter=CoreCommands.ExtractRunsClockedDemoEndToEnd)
-add_test(NAME ui.registry.extract.summary
-  COMMAND eda_ui_registry_unit_test
-    --gtest_filter=CoreCommands.ExtractSummaryReportsRecordedRun)
-add_test(NAME ui.registry.extract.rerun
-  COMMAND eda_ui_registry_unit_test
-    --gtest_filter=CoreCommands.ExtractRerunReplacesRecord)
-add_test(NAME ui.registry.extract.timing_agreement
-  COMMAND eda_ui_registry_unit_test
-    --gtest_filter=CoreCommands.ExtractRunTimingAgreesWithExtractSlack)
-add_test(NAME ui.registry.extract.comparison
-  COMMAND eda_ui_registry_unit_test
-    --gtest_filter=CoreCommands.ExtractedStaComparesAgainstEstimated)
-# Extract-fix (design section 7): the wire-preservation test
-# runs the full synth-to-route chain and asserts in-process
-# byte-identical wire streams plus the extract payload's
-# within-session count consistencies (design section 15:
-# the segment counts follow the routed geometry and are
-# not pinned to absolute values), so it gets its own
-# process like the other clocked entries.
-add_test(NAME ui.registry.extract.wire_preservation
-  COMMAND eda_ui_registry_unit_test
-    --gtest_filter=CoreCommands.ExtractPreservesRoutedWiresEndToEnd)
-# F8 (design section 7): the five clocked finish tests each
-# run in their own process, for the same reason as the F6
-# route and F7 extract entries above: they run the full
-# synth-to-extract chain and assert fresh-process-exact
-# counts and payload agreements. The tests stay in this
-# binary; only their ctest entries are separate.
-add_test(NAME ui.registry.finish.end_to_end
-  COMMAND eda_ui_registry_unit_test
-    --gtest_filter=CoreCommands.FinishRunsClockedDemoEndToEnd)
-add_test(NAME ui.registry.finish.summary
-  COMMAND eda_ui_registry_unit_test
-    --gtest_filter=CoreCommands.FinishSummaryReportsRecordedRuns)
-add_test(NAME ui.registry.finish.rerun
-  COMMAND eda_ui_registry_unit_test
-    --gtest_filter=CoreCommands.FinishRerunReplacesRecords)
-add_test(NAME ui.registry.finish.records
-  COMMAND eda_ui_registry_unit_test
-    --gtest_filter=CoreCommands.FinishLeavesEarlierRecordsAlone)
-add_test(NAME ui.registry.finish.round_trip
-  COMMAND eda_ui_registry_unit_test
-    --gtest_filter=CoreCommands.GdsRoundTripMatchesExportRecord)
-# F11 (design section 7): the restore-records test runs the
-# full synth-to-finish chain, so it gets its own process in
-# the same isolation pattern as the F6/F7/F8 entries above.
-add_test(NAME ui.registry.restore.records
-  COMMAND eda_ui_registry_unit_test
-    --gtest_filter=CoreCommands.RestoreClearsStageRecords)
-# F9 (design section 10): the clocked ECO test runs in its own
-# process, for the same reason as the F6/F7/F8 entries above:
-# it runs the full synth-to-route chain and asserts
-# fresh-process-exact slack agreements. The fixture-based ECO
-# record tests run in the shared ui.registry process (the
-# fixture is import-based; no synth chain). The test stays in
-# this binary; only its ctest entry is separate.
-add_test(NAME ui.registry.eco.end_to_end
-  COMMAND eda_ui_registry_unit_test
-    --gtest_filter=CoreCommands.EcoRunsClockedDemoEndToEnd)
-# F13 (design section 10): the clocked LVS test runs in its
-# own process, for the same reason as the F6/F7/F8 entries
-# above: it runs the full synth-to-finish chain and asserts
-# fresh-process-exact counts. The test stays in this binary;
-# only its ctest entry is separate.
-add_test(NAME ui.registry.lvs.end_to_end
-  COMMAND eda_ui_registry_unit_test
-    --gtest_filter=CoreCommands.LvsRunsClockedDemoEndToEnd)
+add_test(NAME ui.registry COMMAND eda_ui_registry_unit_test)
+# Yosys ordering unit (ruling D6): the twenty clocked-chain
+# tests that F6, F7, the extract-fix unit, F8, F11, F9, and
+# F13 each ran in their own ctest process (the
+# ui.registry.route.*, extract.*, finish.*, restore.records,
+# eco.end_to_end, and lvs.end_to_end entries, excluded from
+# this shared entry by a negative gtest filter) are back in
+# the shared process. The isolation existed because the
+# vendored Yosys kernel ordered cells by IdString pool index
+# and consumed a process-global autoidx counter, so a synth
+# run's output depended on which tests ran earlier in the
+# process and the exact-pinned chain tests only reproduced
+# their numbers in fresh processes. The determinism fix
+# (IdString comparators by name in the vendored kernel, and
+# the facade raising autoidx to a canonical grid before
+# synthesis) makes the chain history-independent; the
+# SynthDeterminism probes in this binary are the permanent
+# guard, and the retirement is gated on them passing here.
 
 if(TCL_FOUND)
   add_executable(eda_ui_tcl_unit_test ui/tcl/tcl_shell_test.cc)

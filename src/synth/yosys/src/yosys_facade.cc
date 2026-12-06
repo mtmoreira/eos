@@ -106,6 +106,30 @@ Status RunPass(const std::string& command) {
   return Status::Ok();
 }
 
+// The canonical grid value for the process-global autoidx
+// counter at the start of a synthesis run (Yosys ordering
+// unit; proposal sections 12 and 13). The counter's value at
+// synthesis start is baked into the design through aigmap's
+// $auto$ names and the abc pass's per-module map_autoidx
+// integer, and the ABC side of that transfer reads those
+// names order-sensitively, so an uncanonicalized counter
+// makes synthesis output a function of the process's prior
+// history. The grid must dominate any realistic per-process
+// consumption before a synthesis run, so the raise below
+// engages on the first synthesis of any realistic process:
+// measured consumption is ~9185 mints for one full clocked
+// synthesis and ~100 for an elaborate, so even a whole
+// test-suite process or a long GUI session sits orders of
+// magnitude below 2^24, and 2^24 leaves roughly 2.1 billion
+// mints of headroom before the counter's int range is
+// stressed. The raise is ensure-at-least only: the counter
+// never moves down and no index value is ever re-issued.
+constexpr int kAutoidxCanonicalGrid = 1 << 24;
+
+void RaiseAutoidxToCanonicalGrid() {
+  Yosys::autoidx.ensure_at_least(kAutoidxCanonicalGrid);
+}
+
 // Builds one read_verilog pass command carrying every include
 // directory and define. The flags use the attached forms (-Idir,
 // -Dname) Yosys documents, so a directory or a define value is
@@ -1274,6 +1298,15 @@ Status YosysEngine::AigMap() {
   if (!owns_) {
     return InvalidState("Yosys engine does not own the Yosys session");
   }
+  // Canonicalize the autoidx counter before the synthesis
+  // run's counter-sensitive segment (see
+  // RaiseAutoidxToCanonicalGrid above). AigMap is the first
+  // such step of both synthesis commands: synth_generic and
+  // synth_map both call it first, and the remaining mapping
+  // steps (AbcDff, DffLibMap, AbcLibertyMap) are only ever
+  // called after it, so this one point covers every
+  // synthesis run the shell and the GUI can dispatch.
+  RaiseAutoidxToCanonicalGrid();
   // techmap first: it converts sequential cells to the simple
   // forms ($dff to $_DFF_P_) that the BLIF backend writes as
   // .latch lines; without it write_blif emits $dff as a .subckt
