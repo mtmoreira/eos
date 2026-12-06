@@ -182,8 +182,13 @@ bool ClockNetworkModel::LoadPayload(const std::string& payload) {
       clock_index[row.name] = next.clocks_.size();
       next.clocks_.push_back(std::move(row));
     } else if (kind == "node") {
+      // The latency key is optional (GUI refactor U11): the
+      // producer carries it on sink-carrying nodes only, and
+      // pre-U11 payloads carry it nowhere.
       if (!OnlyKeys(fields, {"clock", "depth", "kind", "name", "pin",
-                             "count", "generates"})) {
+                             "count", "generates"}) &&
+          !OnlyKeys(fields, {"clock", "depth", "kind", "name", "pin",
+                             "count", "generates", "latency"})) {
         return false;
       }
       std::size_t depth = 0;
@@ -195,6 +200,10 @@ bool ClockNetworkModel::LoadPayload(const std::string& payload) {
           fields["generates"].empty()) {
         return false;
       }
+      if (fields.count("latency") != 0 &&
+          !IsNumberOrDash(fields["latency"])) {
+        return false;
+      }
       const auto owner = clock_index.find(fields["clock"]);
       if (owner == clock_index.end()) return false;
       ClockNetworkNode node;
@@ -204,6 +213,7 @@ bool ClockNetworkModel::LoadPayload(const std::string& payload) {
       node.pin = fields["pin"];
       node.count = fields["count"];
       node.generates = fields["generates"];
+      if (fields.count("latency") != 0) node.latency = fields["latency"];
       next.clocks_[owner->second].nodes.push_back(std::move(node));
     } else if (kind == "shared") {
       if (!OnlyKeys(fields, {"clock", "other", "count"})) return false;

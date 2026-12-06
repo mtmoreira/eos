@@ -24,6 +24,12 @@ namespace eos::ui {
 // token ("-" when the node carries no count); `pin` is "-"
 // outside the mapped stage; `generates` names the generated
 // clock a divider or sink instance sources, or "-".
+// `latency` is the per-sink insertion latency token (GUI
+// refactor U11): sink-carrying nodes (sink, leaf, divider)
+// carry the field in the payload, always "-" today, since no
+// engine in EOS reports a per-sink insertion delay yet; it
+// defaults to "-" for nodes the payload does not carry it on
+// (and for pre-U11 payloads, which carry it nowhere).
 struct ClockNetworkNode {
   int depth = 0;
   std::string kind;
@@ -31,6 +37,7 @@ struct ClockNetworkNode {
   std::string pin;
   std::string count;
   std::string generates;
+  std::string latency = "-";
 };
 
 // One clock of the network: the report_clock entry values
