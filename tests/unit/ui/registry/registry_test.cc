@@ -5180,6 +5180,70 @@ TEST(TimingSummary, ReportsOptloopAcceptanceNumbers) {
             std::string::npos);
 }
 
+// U11: timing_summary carries the per-endpoint slacks: an
+// endpoints summary line per scene (total, shown, cap) and
+// the shown endpoint rows, worst first, the setup groups'
+// endpoint union by pin. On the optloop chain both outputs
+// are endpoints of the vclk setup group at the WNS slack.
+TEST(TimingSummary, EmitsEndpointSlacksWorstFirst) {
+  TimingTempDir dir;
+  Shell shell;
+  ASSERT_TRUE(SynthOptFlowToMapped(shell, dir, kSynthOptSdcClear));
+  ASSERT_TRUE(shell.Run("synth_opt", {"-strategies", "classic"}).ok);
+  ASSERT_TRUE(shell.Run("run_timing").ok);
+  const CommandResult summary = shell.Run("timing_summary");
+  ASSERT_TRUE(summary.ok) << summary.message;
+  const std::size_t at = summary.payload.find(
+      "endpoints scene=func_tt check=setup total=");
+  ASSERT_NE(at, std::string::npos) << summary.payload;
+  const std::size_t line_end = summary.payload.find('\n', at);
+  const std::string line = summary.payload.substr(at, line_end - at);
+  const auto field = [&line](const char* key) {
+    const std::size_t key_at = line.find(key);
+    EXPECT_NE(key_at, std::string::npos) << "missing " << key;
+    if (key_at == std::string::npos) return 0;
+    return std::stoi(line.substr(key_at + std::strlen(key)));
+  };
+  const int total = field("total=");
+  const int shown = field("shown=");
+  const int cap = field("cap=");
+  EXPECT_GE(total, 2);
+  EXPECT_EQ(shown, std::min(total, cap));
+  EXPECT_GT(cap, 0);
+  // The endpoint rows: exactly `shown` of them, slacks
+  // non-decreasing (worst first), both outputs present, and
+  // the worst row at the scene's WNS.
+  std::vector<std::pair<std::string, double>> rows;
+  std::size_t scan = 0;
+  while (true) {
+    const std::size_t row_at =
+        summary.payload.find("\nendpoint scene=func_tt ", scan);
+    if (row_at == std::string::npos) break;
+    const std::size_t row_end = summary.payload.find('\n', row_at + 1);
+    const std::string row = summary.payload.substr(
+        row_at + 1, row_end == std::string::npos
+                        ? std::string::npos
+                        : row_end - row_at - 1);
+    const std::size_t pin_at = row.find("pin=");
+    const std::size_t slack_at = row.find(" slack=");
+    rows.emplace_back(
+        row.substr(pin_at + 4, slack_at - pin_at - 4),
+        std::stod(row.substr(slack_at + 7)));
+    scan = row_at + 1;
+  }
+  ASSERT_EQ(rows.size(), static_cast<std::size_t>(shown));
+  bool saw_y1 = false;
+  bool saw_y2 = false;
+  for (std::size_t i = 0; i < rows.size(); ++i) {
+    if (i > 0) EXPECT_LE(rows[i - 1].second, rows[i].second);
+    saw_y1 = saw_y1 || rows[i].first == "y1";
+    saw_y2 = saw_y2 || rows[i].first == "y2";
+  }
+  EXPECT_TRUE(saw_y1);
+  EXPECT_TRUE(saw_y2);
+  EXPECT_NEAR(rows.front().second, 0.05, 1e-4);
+}
+
 // U5: builds the closure fixture's imported-ODB session and
 // runs timing on it, so the capture tests below share one
 // setup: the LEF/DEF design, the closure Liberty, and the 1 ns
@@ -11568,6 +11632,34 @@ TEST(ClockNetworkSummary, ElaboratedStage) {
   // shared line, no u_cap or u_div leaf under clk_div.
   EXPECT_EQ(elaborated.payload.find("u_cap"), std::string::npos);
   EXPECT_EQ(elaborated.payload.find("shared clock="),
+            std::string::npos);
+}
+
+// U11: sink-carrying node lines (divider, leaf, and the
+// mapped stage's sink pins) carry the per-sink insertion
+// latency field, always "-" under the 2026-12-06 ruling (no
+// engine in EOS reports a per-sink insertion delay yet);
+// source and buffer nodes carry no such field.
+TEST(ClockNetworkSummary, NodeLinesCarrySinkLatency) {
+  Shell shell;
+  BuildClockedDemoSession(shell);
+  ASSERT_TRUE(shell.Run("elaborate").ok);
+  const CommandResult elaborated = shell.Run("clock_network_summary");
+  ASSERT_TRUE(elaborated.ok) << elaborated.message;
+  EXPECT_NE(elaborated.payload.find(
+                "node clock=clk depth=1 kind=divider "
+                "name={clk_top/u_div (clk_div)} pin=- count=1 "
+                "generates=clk_div latency=-"),
+            std::string::npos);
+  EXPECT_NE(elaborated.payload.find(
+                "node clock=clk depth=1 kind=leaf "
+                "name={clk_top/u_ctrl (clk_ctrl)} pin=- count=2 "
+                "generates=- latency=-"),
+            std::string::npos);
+  // The source node line ends at generates: no latency key.
+  EXPECT_NE(elaborated.payload.find(
+                "node clock=clk_div depth=0 kind=source "
+                "name={u_div/q} pin=- count=- generates=-\n"),
             std::string::npos);
 }
 

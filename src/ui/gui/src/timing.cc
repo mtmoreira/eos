@@ -128,6 +128,8 @@ bool TimingModel::LoadPayload(const std::string& payload) {
   std::map<std::string, std::set<std::string>> classes_by_scene;
   std::set<std::string> coverage_totals;
   std::set<std::string> qor_scalars;
+  std::map<std::string, std::string> endpoint_checks;
+  std::map<std::string, std::size_t> endpoint_rows;
   static const std::vector<const char*> kClasses = {
       "max_delay", "min_delay", "max_transition", "max_capacitance",
       "max_fanout"};
@@ -604,11 +606,67 @@ bool TimingModel::LoadPayload(const std::string& payload) {
         row.compile_cpu_s = fields["compile_cpu_s"];
         next.qor_.push_back(std::move(row));
       }
+    } else if (kind == "endpoints") {
+      // The endpoint-slack summary (GUI refactor U11): one
+      // per scene, before its endpoint rows.
+      if (!OnlyKeys(fields,
+                    {"scene", "check", "total", "shown", "cap"})) {
+        return false;
+      }
+      if (known_scenes.count(fields["scene"]) == 0) return false;
+      if (fields["check"] != "setup" && fields["check"] != "hold") {
+        return false;
+      }
+      std::size_t total = 0;
+      std::size_t shown = 0;
+      std::size_t cap = 0;
+      if (!ParseCount(fields["total"], &total) ||
+          !ParseCount(fields["shown"], &shown) ||
+          !ParseCount(fields["cap"], &cap)) {
+        return false;
+      }
+      if (shown > total || shown > cap) return false;
+      if (!endpoint_checks
+               .emplace(fields["scene"], fields["check"])
+               .second) {
+        return false;
+      }
+      TimingEndpointSummary row;
+      row.scene = fields["scene"];
+      row.check = fields["check"];
+      row.total = total;
+      row.shown = shown;
+      row.cap = cap;
+      next.endpoint_summaries_.push_back(std::move(row));
+    } else if (kind == "endpoint") {
+      // One endpoint's slack (GUI refactor U11): follows its
+      // scene's endpoints summary, worst first.
+      if (!OnlyKeys(fields, {"scene", "check", "pin", "slack"})) {
+        return false;
+      }
+      if (known_scenes.count(fields["scene"]) == 0) return false;
+      const auto summary = endpoint_checks.find(fields["scene"]);
+      if (summary == endpoint_checks.end()) return false;
+      if (fields["check"] != summary->second) return false;
+      if (fields["pin"].empty()) return false;
+      double number = 0.0;
+      if (!ParseDouble(fields["slack"], &number)) return false;
+      TimingEndpointSlack row;
+      row.scene = fields["scene"];
+      row.check = fields["check"];
+      row.pin = fields["pin"];
+      row.slack = fields["slack"];
+      next.endpoints_.push_back(std::move(row));
+      endpoint_rows[fields["scene"]] += 1;
     } else {
       return false;
     }
   }
   if (next.scenes_.size() != scene_count) return false;
+  for (const TimingEndpointSummary& summary :
+       next.endpoint_summaries_) {
+    if (endpoint_rows[summary.scene] != summary.shown) return false;
+  }
   for (const TimingScene& scene : next.scenes_) {
     if (classes_by_scene[scene.scene].size() != kClasses.size()) {
       return false;

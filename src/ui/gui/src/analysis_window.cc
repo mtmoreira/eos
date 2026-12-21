@@ -3,40 +3,61 @@
 // See analysis_window.h. The Summary tab renders the
 // AnalysisModel's checklist, KPI snapshot, readiness rows,
 // and WNS history; the Signoff tab renders one card per
-// domain. The card renderings are the PanelsView Signoff
-// tab's, moved in this unit (the tab retired; the verdict
-// lines keep their formats so the two never disagreed while
-// both existed, and the tests re-pin to the cards).
+// domain. The card renderings are the retired right
+// column's Signoff tab's, moved in U10 (the tab retired;
+// the verdict lines keep their formats so the two never
+// disagreed while both existed, and the tests re-pin to
+// the cards). The Timing Closure tab (U11) renders the
+// Timing, ClockNetwork, and Cts models for the scene the
+// switcher selects: the KPI row, the worst-endpoint slack
+// histogram over the timing payload's per-endpoint slacks,
+// the per-clock table (with the CTS record's slacks and
+// the clock network's per-sink insertion latency, "-"
+// until an engine reports one), the clock-sink table, the
+// path-group table, the coverage and constraint-audit
+// section, the near-critical paths, and the corner x mode
+// matrix.
 #include "analysis_window.h"
 
 #include <QAbstractItemView>
 #include <QCloseEvent>
+#include <QComboBox>
 #include <QGroupBox>
 #include <QHeaderView>
 #include <QLabel>
 #include <QPainter>
 #include <QPlainTextEdit>
 #include <QPolygonF>
+#include <QScrollArea>
+#include <QSignalBlocker>
 #include <QTabWidget>
 #include <QTableWidget>
 #include <QVBoxLayout>
 #include <QWidget>
 
 #include <algorithm>
+#include <array>
+#include <cstdlib>
+#include <iomanip>
+#include <sstream>
 #include <string>
 #include <vector>
 
+#include "eos/ui/clock_network.h"
+#include "eos/ui/cts.h"
 #include "eos/ui/finish.h"
 #include "eos/ui/gds.h"
 #include "eos/ui/gui.h"
 #include "eos/ui/signoff.h"
+#include "eos/ui/timing.h"
 
 namespace eos::ui {
 
 namespace {
 
 const int kSummaryTab = 0;
-const int kSignoffTab = 1;
+const int kTimingTab = 1;
+const int kSignoffTab = 2;
 
 std::string IssueKindText(const std::string& kind) {
   if (kind == "extraction_artifact") return "extraction artifact";
@@ -48,8 +69,8 @@ std::string IssueKindText(const std::string& kind) {
 
 // The DRC card: the stale banner, the verdict line with its
 // counts and source, the family rows, and the located
-// violations (in-tree DRC only). The PanelsView Signoff
-// tab's DRC block, verbatim.
+// violations (in-tree DRC only). The retired Signoff tab's
+// DRC block, verbatim.
 std::string RenderDrcCard(const SignoffModel& signoff) {
   if (!signoff.Loaded()) {
     return "(no signoff verdicts yet: run eos::signoff_summary first)";
@@ -90,6 +111,156 @@ std::string RenderDrcCard(const SignoffModel& signoff) {
 // The LVS card: the in-tree connectivity block or the
 // report block (paths, discrepancies, residual), exactly as
 // the retired Signoff tab rendered them.
+//
+// The Timing Closure helpers (U11) follow the cards.
+
+// Formats a slack the way the registry payloads do, so the
+// tab shows exactly the number the query reported.
+std::string FormatSlack(double value) {
+  std::ostringstream out;
+  out << std::setprecision(10) << value;
+  return out.str();
+}
+
+bool ParseSlack(const std::string& text, double* value) {
+  if (text.empty()) return false;
+  char* end = nullptr;
+  *value = std::strtod(text.c_str(), &end);
+  return end != nullptr && *end == '\0';
+}
+
+const TimingScene* FindScene(const TimingModel& timing,
+                             const std::string& name) {
+  for (const TimingScene& scene : timing.Scenes()) {
+    if (scene.scene == name) return &scene;
+  }
+  return nullptr;
+}
+
+const TimingQor* FindQor(const TimingModel& timing,
+                         const std::string& name) {
+  for (const TimingQor& qor : timing.QorScenes()) {
+    if (qor.scene == name) return &qor;
+  }
+  return nullptr;
+}
+
+const TimingEndpointSummary* FindEndpointSummary(
+    const TimingModel& timing, const std::string& name) {
+  for (const TimingEndpointSummary& summary :
+       timing.EndpointSummaries()) {
+    if (summary.scene == name) return &summary;
+  }
+  return nullptr;
+}
+
+// Buckets the shown endpoint slacks into ten equal-width
+// buckets over their own range (one bucket when the range
+// is degenerate). The counts always sum to the value count:
+// the acceptance the histogram is judged by.
+std::vector<int> SlackBuckets(const std::vector<double>& values) {
+  if (values.empty()) return {};
+  double low = values.front();
+  double high = values.front();
+  for (double value : values) {
+    low = std::min(low, value);
+    high = std::max(high, value);
+  }
+  if (high - low < 1e-12) {
+    return {static_cast<int>(values.size())};
+  }
+  std::vector<int> buckets(10, 0);
+  for (double value : values) {
+    int index = static_cast<int>((value - low) / (high - low) * 10.0);
+    if (index < 0) index = 0;
+    if (index > 9) index = 9;
+    buckets[static_cast<std::size_t>(index)] += 1;
+  }
+  return buckets;
+}
+
+// The CTS slack cell for one clock in one scene: the
+// recorded run's post-CTS worst slack for the scene, the
+// payload's unavailable statement rendered as "unavailable"
+// when the run's STA leg could not analyze, and "-" when
+// the session holds no CTS run for the net. With no scene
+// selected (no timing run yet), every recorded scene's
+// slack is named, so the cell never hides a measurement.
+std::string CtsSlackText(const CtsModel& cts, const std::string& clock,
+                         const std::string& scene) {
+  const CtsNet* net = nullptr;
+  for (const CtsNet& candidate : cts.Nets()) {
+    if (candidate.name == clock) net = &candidate;
+  }
+  if (net == nullptr) return "-";
+  if (!scene.empty()) {
+    for (const CtsSlack& slack : net->slacks) {
+      if (slack.scene == scene) return FormatSlack(slack.worst_slack_ns);
+    }
+    return net->sta_note.empty() ? "-" : "unavailable";
+  }
+  if (!net->slacks.empty()) {
+    std::string out;
+    for (const CtsSlack& slack : net->slacks) {
+      if (!out.empty()) out += "; ";
+      out += slack.scene + ": " + FormatSlack(slack.worst_slack_ns);
+    }
+    return out;
+  }
+  return net->sta_note.empty() ? "-" : "unavailable";
+}
+
+// The insertion-latency cell for one clock: the distinct
+// latency tokens its sink-carrying nodes carry, in walk
+// order ("-" until an engine reports a per-sink insertion
+// delay, and "-" when the clock's tree has no sink nodes
+// at this stage).
+std::string ClockLatencyText(const ClockNetworkClock& clock) {
+  std::vector<std::string> tokens;
+  for (const ClockNetworkNode& node : clock.nodes) {
+    if (node.kind != "sink" && node.kind != "leaf" &&
+        node.kind != "divider") {
+      continue;
+    }
+    if (std::find(tokens.begin(), tokens.end(), node.latency) ==
+        tokens.end()) {
+      tokens.push_back(node.latency);
+    }
+  }
+  std::string out;
+  for (const std::string& token : tokens) {
+    if (!out.empty()) out += ", ";
+    out += token;
+  }
+  return out.empty() ? "-" : out;
+}
+
+QTableWidget* MakeTable(QWidget* parent,
+                        std::initializer_list<const char*> headers) {
+  auto* table = new QTableWidget(parent);
+  table->setColumnCount(static_cast<int>(headers.size()));
+  QStringList labels;
+  for (const char* header : headers) labels << header;
+  table->setHorizontalHeaderLabels(labels);
+  table->horizontalHeader()->setStretchLastSection(true);
+  table->verticalHeader()->hide();
+  table->setEditTriggers(QAbstractItemView::NoEditTriggers);
+  table->setSelectionBehavior(QAbstractItemView::SelectRows);
+  return table;
+}
+
+template <std::size_t N>
+void FillTable(QTableWidget* table,
+               const std::vector<std::array<std::string, N>>& rows) {
+  table->setRowCount(static_cast<int>(rows.size()));
+  for (std::size_t i = 0; i < rows.size(); ++i) {
+    for (std::size_t j = 0; j < N; ++j) {
+      table->setItem(static_cast<int>(i), static_cast<int>(j),
+                     new QTableWidgetItem(
+                         QString::fromStdString(rows[i][j])));
+    }
+  }
+}
 std::string RenderLvsCard(const SignoffModel& signoff) {
   if (!signoff.Loaded()) {
     return "(no signoff verdicts yet: run eos::signoff_summary first)";
@@ -283,6 +454,59 @@ class WnsSparkline : public QWidget {
   std::vector<double> points_;
 };
 
+// The worst-endpoint slack histogram (U11): one bar per
+// bucket of the selected scene's shown endpoint slacks,
+// scaled to the fullest bucket, with the bucket counts
+// under the bars. The label above it (a QLabel in the tab)
+// names the shown count, the total, and the cap, so the
+// plot never reads as more than the payload carried. An
+// empty bucket set names itself instead of drawing a blank
+// plot.
+class SlackHistogram : public QWidget {
+ public:
+  explicit SlackHistogram(QWidget* parent = nullptr) : QWidget(parent) {
+    setMinimumHeight(96);
+  }
+
+  void SetBuckets(const std::vector<int>& buckets) {
+    buckets_ = buckets;
+    update();
+  }
+
+ protected:
+  void paintEvent(QPaintEvent* event) override {
+    QWidget::paintEvent(event);
+    QPainter painter(this);
+    if (buckets_.empty()) {
+      painter.drawText(rect(), Qt::AlignCenter,
+                       "no endpoint slacks for this scene");
+      return;
+    }
+    int fullest = 0;
+    for (int count : buckets_) fullest = std::max(fullest, count);
+    const QRectF plot = rect().adjusted(6, 6, -6, -20);
+    const double width =
+        plot.width() / static_cast<double>(buckets_.size());
+    for (std::size_t i = 0; i < buckets_.size(); ++i) {
+      const double x = plot.left() + width * static_cast<double>(i);
+      if (buckets_[i] > 0 && fullest > 0) {
+        const double height =
+            plot.height() * static_cast<double>(buckets_[i]) /
+            static_cast<double>(fullest);
+        painter.fillRect(
+            QRectF(x + 1, plot.bottom() - height, width - 2, height),
+            painter.pen().color());
+      }
+      painter.drawText(
+          QRectF(x, plot.bottom() + 2, width, 14), Qt::AlignCenter,
+          QString::number(buckets_[i]));
+    }
+  }
+
+ private:
+  std::vector<int> buckets_;
+};
+
 AnalysisWindow::AnalysisWindow(SessionView& view, QWidget* parent)
     : QMainWindow(parent), view_(view) {
   setWindowTitle("EOS Analysis");
@@ -318,6 +542,66 @@ AnalysisWindow::AnalysisWindow(SessionView& view, QWidget* parent)
   sparkline_ = new WnsSparkline(summary);
   summary_layout->addWidget(sparkline_);
   tabs_->addTab(summary, "Summary");
+
+  // Timing Closure (U11): the scene switcher drives every
+  // widget on the tab. The page scrolls: the tab carries
+  // seven sections, more than a short window shows at once.
+  auto* timing_page = new QWidget(tabs_);
+  auto* timing_layout = new QVBoxLayout(timing_page);
+  timing_layout->addWidget(new QLabel("Scene (corner x mode)",
+                                      timing_page));
+  scene_switcher_ = new QComboBox(timing_page);
+  connect(scene_switcher_,
+          QOverload<int>::of(&QComboBox::currentIndexChanged),
+          [this](int index) { SelectTimingScene(index); });
+  timing_layout->addWidget(scene_switcher_);
+  timing_layout->addWidget(
+      new QLabel("Key performance indicators", timing_page));
+  timing_kpis_ = new QPlainTextEdit(timing_page);
+  timing_kpis_->setReadOnly(true);
+  timing_kpis_->setMaximumHeight(110);
+  timing_layout->addWidget(timing_kpis_);
+  histogram_label_ = new QLabel(timing_page);
+  timing_layout->addWidget(histogram_label_);
+  histogram_ = new SlackHistogram(timing_page);
+  timing_layout->addWidget(histogram_);
+  timing_layout->addWidget(new QLabel("Clocks", timing_page));
+  clocks_stage_ = new QLabel(timing_page);
+  clocks_stage_->setWordWrap(true);
+  timing_layout->addWidget(clocks_stage_);
+  clocks_ = MakeTable(timing_page, {"Clock", "Period", "Sinks", "Skew",
+                                    "CTS slack", "Insertion latency"});
+  timing_layout->addWidget(clocks_, 1);
+  timing_layout->addWidget(new QLabel("Clock sinks", timing_page));
+  sinks_ = MakeTable(timing_page, {"Clock", "Sink", "Pin", "Latency"});
+  timing_layout->addWidget(sinks_, 1);
+  timing_layout->addWidget(new QLabel("Path groups", timing_page));
+  groups_ = MakeTable(timing_page,
+                      {"Group", "Check", "WNS", "TNS", "Violating"});
+  timing_layout->addWidget(groups_, 1);
+  timing_layout->addWidget(
+      new QLabel("Coverage and constraint audit", timing_page));
+  coverage_ = new QPlainTextEdit(timing_page);
+  coverage_->setReadOnly(true);
+  timing_layout->addWidget(coverage_, 1);
+  timing_layout->addWidget(
+      new QLabel("Near-critical paths (double-click a row to locate "
+                 "its endpoint)",
+                 timing_page));
+  paths_ = MakeTable(timing_page, {"Check", "Endpoint", "Startpoint",
+                                   "Slack", "Arrival", "Required"});
+  connect(paths_, &QTableWidget::cellDoubleClicked,
+          [this](int row, int) { ActivatePathRow(row); });
+  timing_layout->addWidget(paths_, 1);
+  timing_layout->addWidget(
+      new QLabel("Corner x mode matrix", timing_page));
+  matrix_ = MakeTable(timing_page, {"Scene", "Mode", "Corner",
+                                    "Parasitics", "WNS", "Hold WNS"});
+  timing_layout->addWidget(matrix_, 1);
+  auto* timing_scroll = new QScrollArea(tabs_);
+  timing_scroll->setWidgetResizable(true);
+  timing_scroll->setWidget(timing_page);
+  tabs_->addTab(timing_scroll, "Timing Closure");
 
   auto* signoff = new QWidget(tabs_);
   auto* signoff_layout = new QVBoxLayout(signoff);
@@ -380,6 +664,258 @@ void AnalysisWindow::Refresh() {
   card_finish_->setPlainText(QString::fromStdString(card_finish_text_));
   card_gds_text_ = RenderGdsCard(view_.Gds());
   card_gds_->setPlainText(QString::fromStdString(card_gds_text_));
+
+  RefreshTimingTab();
+}
+
+void AnalysisWindow::RefreshTimingTab() {
+  const TimingModel& timing = view_.Timing();
+  const ClockNetworkModel& network = view_.ClockNetwork();
+  const CtsModel& cts = view_.Cts();
+
+  // The scene switcher: rebuild the items when the scene
+  // set changes, keeping the selection by name while the
+  // scene exists (a fresh timing run replaces the scenes;
+  // the selection follows the name, not the index).
+  std::vector<std::string> names;
+  for (const eos::ui::TimingScene& scene : timing.Scenes()) {
+    names.push_back(scene.scene);
+  }
+  bool same = scene_switcher_->count() ==
+              static_cast<int>(names.size());
+  if (same) {
+    for (std::size_t i = 0; i < names.size(); ++i) {
+      if (scene_switcher_->itemData(static_cast<int>(i)).toString() !=
+          QString::fromStdString(names[i])) {
+        same = false;
+        break;
+      }
+    }
+  }
+  if (!same) {
+    const QSignalBlocker block(scene_switcher_);
+    scene_switcher_->clear();
+    for (const eos::ui::TimingScene& scene : timing.Scenes()) {
+      scene_switcher_->addItem(
+          QString::fromStdString(scene.scene + " (" + scene.mode +
+                                 " / " + scene.corner + ")"),
+          QString::fromStdString(scene.scene));
+    }
+  }
+  if (FindScene(timing, timing_scene_) == nullptr) {
+    timing_scene_ = names.empty() ? "" : names.front();
+  }
+  for (std::size_t i = 0; i < names.size(); ++i) {
+    if (names[i] == timing_scene_) {
+      const QSignalBlocker block(scene_switcher_);
+      scene_switcher_->setCurrentIndex(static_cast<int>(i));
+      break;
+    }
+  }
+  const eos::ui::TimingScene* scene = FindScene(timing, timing_scene_);
+  const TimingQor* qor = FindQor(timing, timing_scene_);
+
+  // The KPI row: the scene's headline slacks from the
+  // TimingModel QoR (design U11): WNS, TNS, and the hold
+  // pair, with the violating-endpoint counts the QoR union
+  // measured. Without a QoR row the scene line's own totals
+  // stand in; without a scene the tab says what to run.
+  if (scene == nullptr) {
+    timing_kpi_text_ =
+        "(no timing results yet: run eos::run_timing first)";
+  } else {
+    timing_kpi_text_ = "Scene " + scene->scene + " (" + scene->mode +
+                       " / " + scene->corner + ", " +
+                       scene->parasitics + ")\n";
+    timing_kpi_text_ += "WNS " + scene->worst_slack_ns + " ns\n";
+    if (qor != nullptr) {
+      timing_kpi_text_ +=
+          "TNS " + qor->union_tns + " ns over " +
+          std::to_string(qor->union_endpoints) +
+          " violating endpoints\n";
+    } else {
+      timing_kpi_text_ +=
+          "TNS " + scene->total_negative_slack_ns + " ns\n";
+    }
+    timing_kpi_text_ += "Hold WNS " + scene->worst_hold_slack_ns +
+                        " ns\n";
+    if (qor != nullptr) {
+      timing_kpi_text_ +=
+          "Hold TNS " + qor->hold_union_tns + " ns over " +
+          std::to_string(qor->hold_union_endpoints) +
+          " violating endpoints";
+    } else {
+      timing_kpi_text_ +=
+          "Hold TNS " + scene->total_negative_hold_slack_ns + " ns";
+    }
+  }
+  timing_kpis_->setPlainText(QString::fromStdString(timing_kpi_text_));
+
+  // The histogram: the scene's shown endpoint slacks,
+  // bucketed; the label names the shown count, the total,
+  // and the cap from the payload's own summary.
+  histogram_buckets_.clear();
+  const TimingEndpointSummary* endpoint_summary =
+      FindEndpointSummary(timing, timing_scene_);
+  if (endpoint_summary == nullptr) {
+    histogram_label_text_ =
+        timing.Loaded()
+            ? "Worst-endpoint slacks (setup): no endpoint rows "
+              "in this payload"
+            : "Worst-endpoint slacks (setup): no timing "
+              "results yet";
+  } else {
+    std::vector<double> values;
+    for (const TimingEndpointSlack& endpoint : timing.Endpoints()) {
+      if (endpoint.scene != timing_scene_) continue;
+      double value = 0.0;
+      if (ParseSlack(endpoint.slack, &value)) values.push_back(value);
+    }
+    histogram_buckets_ = SlackBuckets(values);
+    histogram_label_text_ =
+        "Worst-endpoint slacks (setup), worst first: showing worst " +
+        std::to_string(endpoint_summary->shown) + " of " +
+        std::to_string(endpoint_summary->total) +
+        " endpoints (cap " + std::to_string(endpoint_summary->cap) +
+        ")";
+  }
+  histogram_label_->setText(
+      QString::fromStdString(histogram_label_text_));
+  histogram_->SetBuckets(histogram_buckets_);
+
+  // The clocks: the stage line and notes, the per-clock
+  // table, and the sink table. The clock rows do not depend
+  // on the scene; the CTS slack column does (it shows the
+  // selected scene's post-CTS slack).
+  clock_rows_.clear();
+  sink_rows_.clear();
+  if (!network.Loaded()) {
+    clock_stage_text_ =
+        "(no clock network yet: no clocks are defined in this "
+        "session. Define one with create_clock or read an SDC "
+        "file with read_sdc.)";
+  } else {
+    if (network.stage() == "constraints") {
+      clock_stage_text_ =
+          "Stage: constraints only (no design walked yet)";
+    } else if (network.stage() == "elaborated") {
+      clock_stage_text_ = "Stage: elaborated design";
+    } else {
+      clock_stage_text_ = "Stage: mapped design";
+    }
+    for (const std::string& note : network.notes()) {
+      clock_stage_text_ += "\nNote: " + note;
+    }
+    for (const ClockNetworkClock& clock : network.clocks()) {
+      clock_rows_.push_back(
+          {clock.name, clock.period, clock.sinks, clock.skew,
+           CtsSlackText(cts, clock.name, timing_scene_),
+           ClockLatencyText(clock)});
+      for (const ClockNetworkNode& node : clock.nodes) {
+        if (node.kind != "sink" && node.kind != "leaf" &&
+            node.kind != "divider") {
+          continue;
+        }
+        sink_rows_.push_back(
+            {clock.name, node.name, node.pin, node.latency});
+      }
+    }
+  }
+  clocks_stage_->setText(QString::fromStdString(clock_stage_text_));
+  FillTable(clocks_, clock_rows_);
+  FillTable(sinks_, sink_rows_);
+
+  // The path groups of the selected scene.
+  group_rows_.clear();
+  for (const TimingQorGroup& group : timing.QorGroups()) {
+    if (group.scene != timing_scene_) continue;
+    group_rows_.push_back({group.group, group.check, group.wns,
+                           group.tns,
+                           std::to_string(group.violating_paths)});
+  }
+  FillTable(groups_, group_rows_);
+
+  // Coverage and constraint audit: the scene's coverage
+  // totals and per-type rows, its unmatched waivers, and
+  // the exception lists' honest empty state (the deferred
+  // report_exceptions work, design section 7 class (b)).
+  coverage_text_.clear();
+  if (scene == nullptr) {
+    coverage_text_ = "(no coverage yet: run eos::run_timing first)";
+  } else {
+    bool wrote = false;
+    for (const TimingCoverageTotal& total : timing.CoverageTotals()) {
+      if (total.scene != timing_scene_) continue;
+      coverage_text_ += "Coverage: " + std::to_string(total.checks) +
+                        " checks, " + std::to_string(total.tested) +
+                        " tested, " + std::to_string(total.untested) +
+                        " untested\n";
+      wrote = true;
+    }
+    for (const TimingCoverageType& type : timing.CoverageTypes()) {
+      if (type.scene != timing_scene_) continue;
+      coverage_text_ += "  " + type.type + ": " +
+                        std::to_string(type.tested) + " tested, " +
+                        std::to_string(type.untested) + " untested (" +
+                        type.percent + "%)\n";
+      wrote = true;
+    }
+    if (!wrote) {
+      coverage_text_ = "(no coverage rows for this scene)";
+    }
+    for (const TimingWaiversUnmatched& unmatched :
+         timing.WaiversUnmatched()) {
+      if (unmatched.scene != timing_scene_) continue;
+      coverage_text_ += "Unmatched waivers: " + unmatched.names + "\n";
+    }
+  }
+  coverage_text_ +=
+      "Constraint exceptions: none reported.\n"
+      "Exception lists (false paths, multicycle paths, case "
+      "analysis, max-delay overrides) are not reported yet: "
+      "they wait on the deferred report_exceptions work.";
+  coverage_->setPlainText(QString::fromStdString(coverage_text_));
+
+  // The near-critical paths of the selected scene: the
+  // payload's worst paths, setup and hold merged worst
+  // first.
+  path_rows_.clear();
+  path_endpoints_.clear();
+  std::vector<const TimingPath*> scene_paths;
+  for (const TimingPath& path : timing.Paths()) {
+    if (path.scene == timing_scene_) scene_paths.push_back(&path);
+  }
+  std::stable_sort(scene_paths.begin(), scene_paths.end(),
+                   [](const TimingPath* a, const TimingPath* b) {
+                     double slack_a = 0.0;
+                     double slack_b = 0.0;
+                     const bool ok_a = ParseSlack(a->slack, &slack_a);
+                     const bool ok_b = ParseSlack(b->slack, &slack_b);
+                     if (ok_a && ok_b) return slack_a < slack_b;
+                     return ok_a && !ok_b;
+                   });
+  for (const TimingPath* path : scene_paths) {
+    path_rows_.push_back({path->check, path->endpoint, path->startpoint,
+                          path->slack, path->arrival, path->required});
+    path_endpoints_.push_back(path->endpoint);
+  }
+  FillTable(paths_, path_rows_);
+
+  // The corner x mode matrix: one row per scene the timing
+  // model holds, the selected scene's row selected.
+  matrix_rows_.clear();
+  for (const eos::ui::TimingScene& row : timing.Scenes()) {
+    matrix_rows_.push_back({row.scene, row.mode, row.corner,
+                            row.parasitics, row.worst_slack_ns,
+                            row.worst_hold_slack_ns});
+  }
+  FillTable(matrix_, matrix_rows_);
+  for (std::size_t i = 0; i < matrix_rows_.size(); ++i) {
+    if (matrix_rows_[i][0] == timing_scene_) {
+      matrix_->setCurrentCell(static_cast<int>(i), 0);
+      break;
+    }
+  }
 }
 
 void AnalysisWindow::ShowAgain() {
@@ -393,12 +929,35 @@ void AnalysisWindow::ShowSignoff() {
   ShowAgain();
 }
 
+void AnalysisWindow::ShowTiming() {
+  tabs_->setCurrentIndex(kTimingTab);
+  ShowAgain();
+}
+
 void AnalysisWindow::ActivateChecklistRow(int row) {
   if (row < 0 || row >= static_cast<int>(checklist_rows_.size())) {
     return;
   }
   checklist_->setCurrentCell(row, 0);
   if (navigate_callback_) navigate_callback_(row);
+}
+
+void AnalysisWindow::ActivatePathRow(int row) {
+  if (row < 0 || row >= static_cast<int>(path_rows_.size())) {
+    return;
+  }
+  paths_->setCurrentCell(row, 0);
+  if (locate_callback_) locate_callback_(path_endpoints_[row]);
+}
+
+void AnalysisWindow::SelectTimingScene(int index) {
+  const std::vector<eos::ui::TimingScene>& scenes = view_.Timing().Scenes();
+  if (index < 0 || index >= static_cast<int>(scenes.size())) return;
+  if (timing_scene_ == scenes[static_cast<std::size_t>(index)].scene) {
+    return;
+  }
+  timing_scene_ = scenes[static_cast<std::size_t>(index)].scene;
+  RefreshTimingTab();
 }
 
 void AnalysisWindow::closeEvent(QCloseEvent* event) {
@@ -468,6 +1027,86 @@ std::string AnalysisWindow::CardText(const std::string& domain) const {
   if (domain == "Finish") return card_finish_text_;
   if (domain == "GDS export") return card_gds_text_;
   return "";
+}
+
+int AnalysisWindow::TimingSceneCount() const {
+  return static_cast<int>(view_.Timing().Scenes().size());
+}
+
+std::string AnalysisWindow::TimingScene() const { return timing_scene_; }
+
+std::string AnalysisWindow::TimingKpiText() const {
+  return timing_kpi_text_;
+}
+
+std::vector<int> AnalysisWindow::HistogramBuckets() const {
+  return histogram_buckets_;
+}
+
+std::string AnalysisWindow::HistogramLabel() const {
+  return histogram_label_text_;
+}
+
+std::string AnalysisWindow::ClockStageText() const {
+  return clock_stage_text_;
+}
+
+namespace {
+
+template <std::size_t N>
+int RowCount(const std::vector<std::array<std::string, N>>& rows) {
+  return static_cast<int>(rows.size());
+}
+
+template <std::size_t N>
+std::string Cell(const std::vector<std::array<std::string, N>>& rows,
+                 int row, int column) {
+  if (row < 0 || row >= static_cast<int>(rows.size())) return "";
+  if (column < 0 || column >= static_cast<int>(N)) return "";
+  return rows[static_cast<std::size_t>(row)]
+             [static_cast<std::size_t>(column)];
+}
+
+}  // namespace
+
+int AnalysisWindow::ClockRowCount() const {
+  return RowCount(clock_rows_);
+}
+
+std::string AnalysisWindow::ClockCell(int row, int column) const {
+  return Cell(clock_rows_, row, column);
+}
+
+int AnalysisWindow::SinkRowCount() const { return RowCount(sink_rows_); }
+
+std::string AnalysisWindow::SinkCell(int row, int column) const {
+  return Cell(sink_rows_, row, column);
+}
+
+int AnalysisWindow::GroupRowCount() const {
+  return RowCount(group_rows_);
+}
+
+std::string AnalysisWindow::GroupCell(int row, int column) const {
+  return Cell(group_rows_, row, column);
+}
+
+std::string AnalysisWindow::CoverageText() const {
+  return coverage_text_;
+}
+
+int AnalysisWindow::PathRowCount() const { return RowCount(path_rows_); }
+
+std::string AnalysisWindow::PathCell(int row, int column) const {
+  return Cell(path_rows_, row, column);
+}
+
+int AnalysisWindow::MatrixRowCount() const {
+  return RowCount(matrix_rows_);
+}
+
+std::string AnalysisWindow::MatrixCell(int row, int column) const {
+  return Cell(matrix_rows_, row, column);
 }
 
 }  // namespace eos::ui

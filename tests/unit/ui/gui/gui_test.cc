@@ -81,7 +81,6 @@
 #include "find_dialog.h"
 #include "analysis_window.h"
 #include "main_window.h"
-#include "panels_view.h"
 #include "schematic_diagram.h"
 #endif
 
@@ -3919,7 +3918,6 @@ using eos::ui::FindDialog;
 using eos::ui::AnalysisModel;
 using eos::ui::AnalysisWindow;
 using eos::ui::MainWindow;
-using eos::ui::PanelsView;
 using eos::ui::PhysicalView;
 using eos::ui::RenderExtractText;
 using eos::ui::RenderResultsText;
@@ -7868,13 +7866,14 @@ TEST(MainWindowAutoNav, SignoffSummaryShowsSignoffTab) {
   EXPECT_TRUE(fixture.view.Signoff().Loaded());
   // U10 re-pin: signoff lives in the Analysis window's
   // Signoff tab; the dispatch opens that window on the tab.
-  // The right column keeps only Clocks, and the seven-tab
-  // strip keeps its selection.
+  // U11 re-pin: the Signoff tab is index 2 now (Timing
+  // Closure took index 1), and the right column the Clocks
+  // tab lived in is deleted, so its seam retired with it.
+  // The seven-tab strip keeps its selection.
   AnalysisWindow* analysis = window.Analysis();
   ASSERT_NE(analysis, nullptr);
   EXPECT_TRUE(analysis->isVisible());
-  EXPECT_EQ(analysis->CurrentTab(), 1);
-  EXPECT_EQ(window.CurrentRightTab(), 0);
+  EXPECT_EQ(analysis->CurrentTab(), 2);
 }
 
 TEST(MainWindowAutoNav, SignoffStepNavigation) {
@@ -7885,57 +7884,56 @@ TEST(MainWindowAutoNav, SignoffStepNavigation) {
   window.Refresh();
   AnalysisWindow* analysis = window.Analysis();
   ASSERT_NE(analysis, nullptr);
-  ASSERT_EQ(analysis->CurrentTab(), 1);
+  ASSERT_EQ(analysis->CurrentTab(), 2);
   // U10 re-pin: the Signoff stage button retired with the
   // stage bar, and its tab moved to the Analysis window.
-  // Move the Analysis window back to Summary and the right
-  // column to Clocks through the CTS checklist row, then a
-  // fresh signoff dispatch takes the Analysis window back
-  // to Signoff.
+  // Move the Analysis window back to Summary, then to the
+  // Timing Closure tab through the CTS checklist row (the
+  // CTS step's destination since U11), then a fresh signoff
+  // dispatch takes the Analysis window back to Signoff.
   for (QTabWidget* tabs :
        analysis->findChildren<QTabWidget*>()) {
     tabs->setCurrentIndex(0);
   }
   AutoNavChecklistClick(window, "CTS");
-  EXPECT_EQ(window.CurrentRightTab(), 0);
+  EXPECT_EQ(analysis->CurrentTab(), 1);
   ASSERT_TRUE(fixture.view.Dispatch("signoff_summary", {}).ok);
   window.Refresh();
-  EXPECT_EQ(analysis->CurrentTab(), 1);
+  EXPECT_EQ(analysis->CurrentTab(), 2);
 }
 
-// F5: the CTS stage button starts disabled, enables once a
-// run is recorded, a console cts lands on the Clocks tab,
-// and the stage button shows the Clocks tab too.
-// F5: a console cts lands on the Clocks tab, and the CTS
-// step shows the Clocks tab too. U1 re-pin: Clocks is the
-// right column's tab 0 (the stage bar and its CtsEnabled
-// seam are retired; the fact is Cts().Loaded()).
-TEST(MainWindowAutoNav, CtsRunShowsClocksTab) {
+// F5: a console cts lands on the Clocks surface, and the
+// CTS step shows it too. U11 re-pin: the Clocks surface is
+// the Analysis window's Timing Closure tab (index 1); the
+// right column that hosted the Clocks tab is deleted, and
+// its CurrentRightTab seam retired with it. The enablement
+// fact is Cts().Loaded().
+TEST(MainWindowAutoNav, CtsRunShowsTimingClosureTab) {
   AutoNavView fixture;
   MainWindow window(fixture.view);
   EXPECT_FALSE(fixture.view.Cts().Loaded());
   EXPECT_EQ(window.CurrentTab(), 0);
   // Show the signoff surface first (the Analysis window's
-  // Signoff tab since U10), so the cts navigation has
-  // somewhere to move from.
+  // Signoff tab, index 2 since U11), so the cts navigation
+  // has somewhere to move from.
   fixture.signoff_ok = true;
   ASSERT_TRUE(fixture.view.Dispatch("signoff_summary", {}).ok);
   window.Refresh();
   ASSERT_NE(window.Analysis(), nullptr);
-  EXPECT_EQ(window.Analysis()->CurrentTab(), 1);
+  EXPECT_EQ(window.Analysis()->CurrentTab(), 2);
   ASSERT_TRUE(fixture.view.Dispatch("cts", {"-clock", "clk"}).ok);
   window.Refresh();
   EXPECT_TRUE(fixture.view.Cts().Loaded());
   EXPECT_EQ(fixture.view.CtsStep(), StepStatus::kDone);
-  EXPECT_EQ(window.CurrentRightTab(), 0);
+  EXPECT_EQ(window.Analysis()->CurrentTab(), 1);
   // A fresh signoff dispatch shows the Analysis Signoff
-  // tab again, then the CTS checklist row takes the right
-  // column back to Clocks (its only tab since U10).
+  // tab again, then the CTS checklist row takes the
+  // Analysis window back to Timing Closure.
   ASSERT_TRUE(fixture.view.Dispatch("signoff_summary", {}).ok);
   window.Refresh();
-  ASSERT_EQ(window.Analysis()->CurrentTab(), 1);
+  ASSERT_EQ(window.Analysis()->CurrentTab(), 2);
   AutoNavChecklistClick(window, "CTS");
-  EXPECT_EQ(window.CurrentRightTab(), 0);
+  EXPECT_EQ(window.Analysis()->CurrentTab(), 1);
 }
 
 // F6: the Route stage button starts disabled, enables once a
@@ -8205,10 +8203,6 @@ TEST(MainWindowAutoNav, ChecklistCoversTheFlow) {
   }
 }
 
-// F11: the tab steps land where their stage buttons land:
-// the three original steps on Sources, Issues, and the Opt
-// log (index 5 since the Clocks tab was inserted), Synthesis
-// on Results, CTS on Clocks, Extract on Timing.
 // F11: the tab steps land where their stage buttons landed:
 // the three original steps on Sources, Issues, and the Opt
 // log, Synthesis on Results, CTS on Clocks, Extract on
@@ -8217,7 +8211,9 @@ TEST(MainWindowAutoNav, ChecklistCoversTheFlow) {
 // Clocks tab (0), and the Timing Paths subwindow (3); the
 // stage buttons themselves retired with the stage bar. U10
 // re-pin: the steps are the Analysis Summary checklist's
-// rows now (ruling Q1).
+// rows now (ruling Q1). U11 re-pin: the CTS step lands on
+// the Analysis window's Timing Closure tab (index 1); the
+// right column is deleted.
 TEST(MainWindowAutoNav, ChecklistTabRowClicksLand) {
   AutoNavView fixture;
   MainWindow window(fixture.view);
@@ -8231,14 +8227,14 @@ TEST(MainWindowAutoNav, ChecklistTabRowClicksLand) {
   AutoNavChecklistClick(window, "Synthesis");
   EXPECT_EQ(window.CurrentTab(), 5);
   // Show the Analysis Signoff tab through a signoff
-  // dispatch, then the CTS checklist row takes the right
-  // column back to Clocks.
+  // dispatch, then the CTS checklist row takes the Analysis
+  // window to Timing Closure.
   fixture.signoff_ok = true;
   ASSERT_TRUE(fixture.view.Dispatch("signoff_summary", {}).ok);
   window.Refresh();
-  ASSERT_EQ(window.Analysis()->CurrentTab(), 1);
+  ASSERT_EQ(window.Analysis()->CurrentTab(), 2);
   AutoNavChecklistClick(window, "CTS");
-  EXPECT_EQ(window.CurrentRightTab(), 0);
+  EXPECT_EQ(window.Analysis()->CurrentTab(), 1);
   ASSERT_TRUE(fixture.view
                   .Dispatch("extract_parasitics",
                             {"clk_top.spef", "-model", "eos_mock.rules"})
@@ -9496,100 +9492,437 @@ TEST(SchematicView, HighlightGateForwardsToSchematicOnlyWhenLeaf) {
             "No schematic for this level.");
 }
 
-// The clock-network unit adds the Clocks tab beside Timing
-// (was HasSevenTabsWithSignoff before it).
-// U1: PanelsView is the transitional right column: the
-// Clocks and Signoff tabs only (was eight tabs before U1;
-// Issues, Sources, Results, Timing, Opt log, and Messages
-// moved to the subwindow tabs and the dock Log). U10: the
-// Signoff tab moved to the Analysis window; Clocks remains,
-// alone, until U11.
-TEST(PanelsView, HasOneTabClocksOnly) {
-  OutlineTestApp();
-  CommandRegistry registry;
-  CommandContext context;
-  SessionView view(registry, context);
-  PanelsView panels(view);
-  ASSERT_EQ(panels.count(), 1);
-  EXPECT_EQ(panels.tabText(0).toStdString(), "Clocks");
-  panels.ShowTab(0);
-  EXPECT_EQ(panels.currentIndex(), 0);
-  panels.ShowTab(7);
-  EXPECT_EQ(panels.currentIndex(), 0);
-  panels.ShowTab(-1);
-  EXPECT_EQ(panels.currentIndex(), 0);
+// U11: the TimingModel reads the timing payload's
+// per-endpoint slacks (the endpoints summary and its rows),
+// and rejects a payload whose rows disagree with the
+// summary, arrive before it, name an unknown scene, or
+// claim more shown rows than the cap allows.
+TEST(TimingModel, ParsesEndpointSlacks) {
+  TimingModel model;
+  const std::string payload =
+      std::string(kTimingPayload) +
+      "endpoints scene=func_tt check=setup total=2 shown=2 "
+      "cap=100\n"
+      "endpoint scene=func_tt check=setup pin=y1 slack=0.05\n"
+      "endpoint scene=func_tt check=setup pin=y2 slack=0.05\n";
+  ASSERT_TRUE(model.LoadPayload(payload));
+  ASSERT_EQ(model.EndpointSummaries().size(), 1u);
+  EXPECT_EQ(model.EndpointSummaries()[0].scene, "func_tt");
+  EXPECT_EQ(model.EndpointSummaries()[0].check, "setup");
+  EXPECT_EQ(model.EndpointSummaries()[0].total, 2u);
+  EXPECT_EQ(model.EndpointSummaries()[0].shown, 2u);
+  EXPECT_EQ(model.EndpointSummaries()[0].cap, 100u);
+  ASSERT_EQ(model.Endpoints().size(), 2u);
+  EXPECT_EQ(model.Endpoints()[0].pin, "y1");
+  EXPECT_EQ(model.Endpoints()[0].slack, "0.05");
+  EXPECT_EQ(model.Endpoints()[1].pin, "y2");
 }
 
-// The Clocks tab renders the elaborated-stage model: the
-// section 3.3 text with the divider line and the latency
-// dash.
-TEST(PanelsView, ClocksTabShowsElaboratedNetwork) {
+TEST(TimingModel, RejectsEndpointSlackDisagreements) {
+  TimingModel model;
+  // The row count disagrees with the summary's shown count.
+  EXPECT_FALSE(model.LoadPayload(
+      std::string(kTimingPayload) +
+      "endpoints scene=func_tt check=setup total=2 shown=2 "
+      "cap=100\n"
+      "endpoint scene=func_tt check=setup pin=y1 slack=0.05\n"));
+  // A row before its scene's summary.
+  EXPECT_FALSE(model.LoadPayload(
+      std::string(kTimingPayload) +
+      "endpoint scene=func_tt check=setup pin=y1 slack=0.05\n"
+      "endpoints scene=func_tt check=setup total=1 shown=1 "
+      "cap=100\n"));
+  // An unknown scene.
+  EXPECT_FALSE(model.LoadPayload(
+      std::string(kTimingPayload) +
+      "endpoints scene=func_xx check=setup total=0 shown=0 "
+      "cap=100\n"));
+  // Shown rows beyond the cap.
+  EXPECT_FALSE(model.LoadPayload(
+      std::string(kTimingPayload) +
+      "endpoints scene=func_tt check=setup total=3 shown=3 "
+      "cap=2\n"
+      "endpoint scene=func_tt check=setup pin=y1 slack=0.05\n"
+      "endpoint scene=func_tt check=setup pin=y2 slack=0.05\n"
+      "endpoint scene=func_tt check=setup pin=y3 slack=0.05\n"));
+  // A row whose check disagrees with the summary's.
+  EXPECT_FALSE(model.LoadPayload(
+      std::string(kTimingPayload) +
+      "endpoints scene=func_tt check=setup total=1 shown=1 "
+      "cap=100\n"
+      "endpoint scene=func_tt check=hold pin=y1 slack=0.05\n"));
+}
+
+// U11: a mapped-stage clock network whose sink nodes carry
+// the per-sink insertion latency field. The producer emits
+// "-" only (the 2026-12-06 ruling); the model also admits a
+// numeric token, the field's future shape.
+const char kClockNetworkLatencyPayload[] =
+    "stage=mapped clocks=1\n"
+    "clock name=clk generated=0 period=5 rise=0 fall=2.5 "
+    "skew=0.1 source={clk} sinks=2 latency=- master=- "
+    "modification=- tree=pins\n"
+    "node clock=clk depth=0 kind=source name={clk} pin=- "
+    "count=- generates=-\n"
+    "node clock=clk depth=1 kind=sink name={u_a} pin=CK "
+    "count=- generates=- latency=-\n"
+    "node clock=clk depth=1 kind=sink name={u_b} pin=CK "
+    "count=- generates=- latency=1.25\n";
+
+TEST(ClockNetworkModel, ParsesNodeLatency) {
+  ClockNetworkModel model;
+  ASSERT_TRUE(model.LoadPayload(kClockNetworkLatencyPayload));
+  ASSERT_EQ(model.clocks().size(), 1u);
+  const auto& nodes = model.clocks()[0].nodes;
+  ASSERT_EQ(nodes.size(), 3u);
+  // The source node carries no latency key: the model
+  // defaults it to the unavailable token.
+  EXPECT_EQ(nodes[0].latency, "-");
+  EXPECT_EQ(nodes[1].latency, "-");
+  EXPECT_EQ(nodes[2].latency, "1.25");
+  // A non-numeric, non-dash latency is not a payload.
+  ClockNetworkModel broken;
+  EXPECT_FALSE(broken.LoadPayload(
+      "stage=mapped clocks=1\n"
+      "clock name=clk generated=0 period=5 rise=0 fall=2.5 "
+      "skew=0.1 source={clk} sinks=1 latency=- master=- "
+      "modification=- tree=pins\n"
+      "node clock=clk depth=1 kind=sink name={u_a} pin=CK "
+      "count=- generates=- latency=soon\n"));
+}
+
+// U11: the two-scene timing payload the Timing Closure tab
+// tests drive: func_tt violating (WNS -0.3), func_ss clean
+// (WNS +0.1), each with its coverage, QoR groups, and
+// endpoint slacks.
+const char kTimingClosurePayload[] =
+    "source=verilog scenes=2 revision=3\n"
+    "clock name=vclk generated=0 period=1.25 rise=0 fall=0.625 "
+    "attrs= skew=none sources={-}\n"
+    "scene=func_tt mode=func corner=tt parasitics=estimate "
+    "worst_slack_ns=-0.3 total_negative_slack_ns=0.5 "
+    "worst_hold_slack_ns=0.45 total_negative_hold_slack_ns=0 "
+    "max_transition_ns=0 max_transition_violations=0 "
+    "max_capacitance_pf=0 max_capacitance_violations=0 "
+    "max_fanout=0 max_fanout_violations=0\n"
+    "scene=func_tt class=max_delay violator=u_b/D slack=-0.3 "
+    "cost=0.5 weight=1 violations=2\n"
+    "scene=func_tt class=min_delay violator=- slack=0.45 "
+    "cost=0 weight=1 violations=0\n"
+    "scene=func_tt class=max_transition violator=- limit=none "
+    "weight=1 violations=0\n"
+    "scene=func_tt class=max_capacitance violator=- limit=none "
+    "weight=1 violations=0\n"
+    "scene=func_tt class=max_fanout violator=- limit=none "
+    "weight=1 violations=0\n"
+    "path scene=func_tt check=setup endpoint=u_b/D "
+    "startpoint=u_a/Q slack=-0.3 arrival=1.3 required=1\n"
+    "path scene=func_tt check=setup endpoint=y2 "
+    "startpoint=u_a/Q slack=-0.1 arrival=1.1 required=1.2\n"
+    "path scene=func_tt check=hold endpoint=u_b/D "
+    "startpoint=u_a/Q slack=0.45 arrival=0.5 required=0.05\n"
+    "coverage scene=func_tt checks=4 tested=3 untested=1\n"
+    "coverage scene=func_tt type=setup tested=2 untested=0 "
+    "percent=100.0\n"
+    "coverage scene=func_tt type=hold tested=1 untested=1 "
+    "percent=50.0\n"
+    "qor scene=func_tt setup_groups=1 hold_groups=1 "
+    "union_tns=0.5 union_endpoints=2 every_group_tns=0.5 "
+    "every_group_endpoints=2 hold_union_tns=0 "
+    "hold_union_endpoints=0 hold_every_group_tns=0 "
+    "hold_every_group_endpoints=0 cells=4 area=8 "
+    "compile_cpu_s=0.01\n"
+    "qor scene=func_tt group=vclk check=setup wns=-0.3 "
+    "tns=0.5 violating_paths=2\n"
+    "qor scene=func_tt group=vclk check=hold wns=0.45 tns=0 "
+    "violating_paths=0\n"
+    "qor scene=func_tt cell=AND2 count=4 area=8\n"
+    "qor scene=func_tt drc=max_transition violations=0 "
+    "worst_slack=none\n"
+    "qor scene=func_tt drc=max_capacitance violations=0 "
+    "worst_slack=none\n"
+    "qor scene=func_tt drc=max_fanout violations=0 "
+    "worst_slack=none\n"
+    "endpoints scene=func_tt check=setup total=3 shown=3 "
+    "cap=100\n"
+    "endpoint scene=func_tt check=setup pin=u_b/D slack=-0.3\n"
+    "endpoint scene=func_tt check=setup pin=y2 slack=-0.1\n"
+    "endpoint scene=func_tt check=setup pin=y1 slack=0.05\n"
+    "scene=func_tt waivers_unmatched={waive_a}\n"
+    "scene=func_ss mode=func corner=ss parasitics=estimate "
+    "worst_slack_ns=0.1 total_negative_slack_ns=0 "
+    "worst_hold_slack_ns=0.2 total_negative_hold_slack_ns=0 "
+    "max_transition_ns=0 max_transition_violations=0 "
+    "max_capacitance_pf=0 max_capacitance_violations=0 "
+    "max_fanout=0 max_fanout_violations=0\n"
+    "scene=func_ss class=max_delay violator=- slack=0.1 "
+    "cost=0 weight=1 violations=0\n"
+    "scene=func_ss class=min_delay violator=- slack=0.2 "
+    "cost=0 weight=1 violations=0\n"
+    "scene=func_ss class=max_transition violator=- limit=none "
+    "weight=1 violations=0\n"
+    "scene=func_ss class=max_capacitance violator=- limit=none "
+    "weight=1 violations=0\n"
+    "scene=func_ss class=max_fanout violator=- limit=none "
+    "weight=1 violations=0\n"
+    "path scene=func_ss check=setup endpoint=y1 startpoint=a "
+    "slack=0.1 arrival=1.15 required=1.25\n"
+    "coverage scene=func_ss checks=2 tested=2 untested=0\n"
+    "coverage scene=func_ss type=setup tested=1 untested=0 "
+    "percent=100.0\n"
+    "coverage scene=func_ss type=hold tested=1 untested=0 "
+    "percent=100.0\n"
+    "qor scene=func_ss setup_groups=1 hold_groups=1 "
+    "union_tns=0 union_endpoints=0 every_group_tns=0 "
+    "every_group_endpoints=0 hold_union_tns=0 "
+    "hold_union_endpoints=0 hold_every_group_tns=0 "
+    "hold_every_group_endpoints=0 cells=4 area=8 "
+    "compile_cpu_s=0.02\n"
+    "qor scene=func_ss group=vclk check=setup wns=0.1 tns=0 "
+    "violating_paths=0\n"
+    "qor scene=func_ss group=vclk check=hold wns=0.2 tns=0 "
+    "violating_paths=0\n"
+    "qor scene=func_ss cell=AND2 count=4 area=8\n"
+    "qor scene=func_ss drc=max_transition violations=0 "
+    "worst_slack=none\n"
+    "qor scene=func_ss drc=max_capacitance violations=0 "
+    "worst_slack=none\n"
+    "qor scene=func_ss drc=max_fanout violations=0 "
+    "worst_slack=none\n"
+    "endpoints scene=func_ss check=setup total=2 shown=2 "
+    "cap=100\n"
+    "endpoint scene=func_ss check=setup pin=y1 slack=0.1\n"
+    "endpoint scene=func_ss check=setup pin=y2 slack=0.3\n";
+
+// U11: a session with a two-scene timing run, the latency
+// clock network, and the CTS record loaded, for the Timing
+// Closure tab tests.
+struct TimingClosureFixture {
+  CommandRegistry registry;
+  CommandContext context;
+  SessionView view;
+
+  TimingClosureFixture() : view(registry, context) {
+    OutlineTestApp();
+    auto run_timing = registry.Register(
+        "run_timing", "run_timing",
+        [](CommandContext& ctx,
+           const std::vector<std::string>&) {
+          eos::analysis::SceneResult tt;
+          tt.scenario.name = "func_tt";
+          tt.scenario.mode = "func";
+          tt.scenario.corner = "tt";
+          eos::analysis::SceneResult ss;
+          ss.scenario.name = "func_ss";
+          ss.scenario.mode = "func";
+          ss.scenario.corner = "ss";
+          ctx.timing.last_results = {tt, ss};
+          return CommandResult::Ok("");
+        });
+    EXPECT_TRUE(run_timing.ok());
+    auto timing_summary = registry.Register(
+        "timing_summary", "timing_summary",
+        [](CommandContext&, const std::vector<std::string>&) {
+          return CommandResult::Ok(
+              std::string(kTimingClosurePayload));
+        });
+    EXPECT_TRUE(timing_summary.ok());
+    RegisterClockNetworkCommand(registry,
+                                kClockNetworkLatencyPayload, true);
+    RegisterCtsSummaryCommand(registry, kCtsSummaryPayload,
+                              true);
+  }
+
+  void Load() {
+    ASSERT_TRUE(view.Dispatch("run_timing", {}).ok);
+    view.RefreshTiming();
+    view.RefreshClockNetwork();
+    view.RefreshCts();
+  }
+};
+
+// U11: the Timing Closure tab before anything runs: the
+// honest empty states (no timing, no clock network), and
+// the constraint-audit section already names the deferred
+// exception reporting.
+TEST(AnalysisWindow, TimingClosureEmptyStates) {
   OutlineTestApp();
   CommandRegistry registry;
-  RegisterClockNetworkCommand(registry, kClockNetworkPayload, true);
   CommandContext context;
   SessionView view(registry, context);
-  view.RefreshClockNetwork();
-  PanelsView panels(view);
-  auto* clocks = qobject_cast<QPlainTextEdit*>(panels.widget(0));
-  ASSERT_NE(clocks, nullptr);
-  const std::string text = clocks->toPlainText().toStdString();
-  EXPECT_NE(text.find("clk: period 5 ns, waveform {0 2.5}, sources "
-                      "{clk}, skew 0.1 ns, sinks 23, latency -"),
+  AnalysisWindow window(view);
+  window.Refresh();
+  EXPECT_EQ(window.TimingSceneCount(), 0);
+  EXPECT_EQ(window.TimingScene(), "");
+  EXPECT_NE(window.TimingKpiText().find("no timing results yet"),
             std::string::npos);
-  EXPECT_NE(text.find("source: port clk"), std::string::npos);
-  EXPECT_NE(text.find("u_div (clk_div), 1 sink, generates clk_div"),
+  EXPECT_NE(window.HistogramLabel().find("no timing results yet"),
             std::string::npos);
-  EXPECT_NE(text.find("clk_div (generated): period 10 ns, waveform "
-                      "{0 5}, sources {u_div/q}, skew 0.1 ns, sinks "
-                      "16, latency -"),
+  EXPECT_TRUE(window.HistogramBuckets().empty());
+  EXPECT_NE(window.ClockStageText().find("no clock network yet"),
             std::string::npos);
-  EXPECT_NE(text.find("generated from clk by divide_by(2), master "
-                      "source {clk}"),
+  EXPECT_EQ(window.ClockRowCount(), 0);
+  EXPECT_EQ(window.SinkRowCount(), 0);
+  EXPECT_EQ(window.GroupRowCount(), 0);
+  EXPECT_EQ(window.PathRowCount(), 0);
+  EXPECT_EQ(window.MatrixRowCount(), 0);
+  EXPECT_NE(window.CoverageText().find(
+                "Constraint exceptions: none reported."),
             std::string::npos);
-  EXPECT_NE(text.find("source: u_div/q"), std::string::npos);
-  EXPECT_NE(text.find("clk_div is generated from u_div/q, a sink of "
-                      "clk. The two trees share 0 sinks."),
-            std::string::npos);
-  EXPECT_NE(text.find("Note: latency comes from post-CTS STA and is "
-                      "not shown by this view."),
+  EXPECT_NE(window.CoverageText().find("report_exceptions"),
             std::string::npos);
 }
 
-// F5: the Clocks tab appends the CTS section from the
-// record when the CTS model is loaded, and shows nothing
-// extra when it is empty.
-TEST(PanelsView, ClocksTabAppendsCtsSection) {
-  OutlineTestApp();
-  CommandRegistry registry;
-  RegisterClockNetworkCommand(registry, kClockNetworkPayload, true);
-  RegisterCtsSummaryCommand(registry, kCtsSummaryPayload, true);
-  CommandContext context;
-  SessionView view(registry, context);
-  view.RefreshClockNetwork();
-  PanelsView bare(view);
-  auto* bare_clocks = qobject_cast<QPlainTextEdit*>(bare.widget(0));
-  ASSERT_NE(bare_clocks, nullptr);
-  EXPECT_EQ(bare_clocks->toPlainText().toStdString().find(
-                "CTS (this session):"),
+// U11: the Timing Closure tab renders the selected scene's
+// rows across every widget, and switching the scene
+// re-renders every widget from the other scene's rows (the
+// design's acceptance, asserted on the two fixture scenes).
+// The histogram's bucket counts sum to the payload's shown
+// endpoint count for the scene, and the matrix's cells are
+// the TimingModel's scene set.
+TEST(AnalysisWindow, TimingClosureRendersAndSwitchesScenes) {
+  TimingClosureFixture fixture;
+  fixture.Load();
+  AnalysisWindow window(fixture.view);
+  window.Refresh();
+  window.ShowTiming();
+  EXPECT_EQ(window.CurrentTab(), 1);
+  ASSERT_EQ(window.TimingSceneCount(), 2);
+  EXPECT_EQ(window.TimingScene(), "func_tt");
+  // KPIs from the func_tt QoR.
+  EXPECT_NE(window.TimingKpiText().find("WNS -0.3 ns"),
             std::string::npos);
-  view.RefreshCts();
-  PanelsView panels(view);
-  auto* clocks = qobject_cast<QPlainTextEdit*>(panels.widget(0));
-  ASSERT_NE(clocks, nullptr);
-  const std::string text = clocks->toPlainText().toStdString();
-  EXPECT_NE(text.find("CTS (this session):"), std::string::npos);
-  EXPECT_NE(text.find(" net clk: roots 1, buffers 3, sinks 23, "
-                      "subnets 3, Liberty corner tt"),
+  EXPECT_NE(window.TimingKpiText().find(
+                "TNS 0.5 ns over 2 violating endpoints"),
             std::string::npos);
-  EXPECT_NE(text.find(" post-CTS worst slack (func_tt): 1.25 ns"),
+  EXPECT_NE(window.TimingKpiText().find("Hold WNS 0.45 ns"),
             std::string::npos);
-  EXPECT_NE(text.find(" net div_q: roots 1, buffers 3, sinks 9 "
-                      "(8 clock pins), subnets 3, Liberty corner tt"),
+  // The histogram: buckets over {-0.3, -0.1, 0.05}, labeled
+  // with the payload's shown, total, and cap; the counts
+  // sum to the shown endpoint count.
+  EXPECT_EQ(window.HistogramLabel(),
+            "Worst-endpoint slacks (setup), worst first: "
+            "showing worst 3 of 3 endpoints (cap 100)");
+  int bucket_sum = 0;
+  for (int count : window.HistogramBuckets()) bucket_sum += count;
+  EXPECT_EQ(bucket_sum, 3);
+  ASSERT_EQ(window.HistogramBuckets().size(), 10u);
+  EXPECT_EQ(window.HistogramBuckets()[0], 1);
+  EXPECT_EQ(window.HistogramBuckets()[5], 1);
+  EXPECT_EQ(window.HistogramBuckets()[9], 1);
+  // The per-clock table: the clock network's period, sinks,
+  // and skew, the CTS record's func_tt slack, and the
+  // unavailable insertion latency.
+  EXPECT_EQ(window.ClockStageText(), "Stage: mapped design");
+  ASSERT_EQ(window.ClockRowCount(), 1);
+  EXPECT_EQ(window.ClockCell(0, 0), "clk");
+  EXPECT_EQ(window.ClockCell(0, 1), "5");
+  EXPECT_EQ(window.ClockCell(0, 2), "2");
+  EXPECT_EQ(window.ClockCell(0, 3), "0.1");
+  EXPECT_EQ(window.ClockCell(0, 4), "1.25");
+  // The fixture's two sinks carry "-" and a numeric token:
+  // the cell names both, distinctly. (The producer emits
+  // "-" only, so a real clock's cell reads "-" alone.)
+  EXPECT_EQ(window.ClockCell(0, 5), "-, 1.25");
+  // The sink table: one row per sink node, latency from the
+  // payload ("-" under the ruling).
+  ASSERT_EQ(window.SinkRowCount(), 2);
+  EXPECT_EQ(window.SinkCell(0, 0), "clk");
+  EXPECT_EQ(window.SinkCell(0, 1), "u_a");
+  EXPECT_EQ(window.SinkCell(0, 2), "CK");
+  EXPECT_EQ(window.SinkCell(0, 3), "-");
+  EXPECT_EQ(window.SinkCell(1, 1), "u_b");
+  // The path groups of func_tt.
+  ASSERT_EQ(window.GroupRowCount(), 2);
+  EXPECT_EQ(window.GroupCell(0, 0), "vclk");
+  EXPECT_EQ(window.GroupCell(0, 1), "setup");
+  EXPECT_EQ(window.GroupCell(0, 2), "-0.3");
+  EXPECT_EQ(window.GroupCell(0, 3), "0.5");
+  EXPECT_EQ(window.GroupCell(0, 4), "2");
+  EXPECT_EQ(window.GroupCell(1, 1), "hold");
+  // Coverage: totals, the per-type rows, the unmatched
+  // waivers, and the exceptions empty state.
+  EXPECT_NE(window.CoverageText().find(
+                "Coverage: 4 checks, 3 tested, 1 untested"),
             std::string::npos);
-  EXPECT_NE(text.find(" sta_slack_ns=unavailable (scene func_tt: "
-                      "could not read SDC file)"),
+  EXPECT_NE(window.CoverageText().find(
+                "hold: 1 tested, 1 untested (50.0%)"),
             std::string::npos);
+  EXPECT_NE(window.CoverageText().find(
+                "Unmatched waivers: {waive_a}"),
+            std::string::npos);
+  EXPECT_NE(window.CoverageText().find(
+                "Constraint exceptions: none reported."),
+            std::string::npos);
+  // The near-critical paths, setup and hold merged worst
+  // first.
+  ASSERT_EQ(window.PathRowCount(), 3);
+  EXPECT_EQ(window.PathCell(0, 0), "setup");
+  EXPECT_EQ(window.PathCell(0, 1), "u_b/D");
+  EXPECT_EQ(window.PathCell(0, 3), "-0.3");
+  EXPECT_EQ(window.PathCell(1, 1), "y2");
+  EXPECT_EQ(window.PathCell(2, 0), "hold");
+  // The matrix equals the TimingModel's scene set.
+  ASSERT_EQ(window.MatrixRowCount(),
+            static_cast<int>(fixture.view.Timing().Scenes().size()));
+  EXPECT_EQ(window.MatrixCell(0, 0), "func_tt");
+  EXPECT_EQ(window.MatrixCell(0, 1), "func");
+  EXPECT_EQ(window.MatrixCell(0, 2), "tt");
+  EXPECT_EQ(window.MatrixCell(0, 4), "-0.3");
+  EXPECT_EQ(window.MatrixCell(0, 5), "0.45");
+  EXPECT_EQ(window.MatrixCell(1, 0), "func_ss");
+  EXPECT_EQ(window.MatrixCell(1, 2), "ss");
+  EXPECT_EQ(window.MatrixCell(1, 4), "0.1");
+
+  // Switching the scene re-renders every widget from
+  // func_ss's rows.
+  window.SelectTimingScene(1);
+  EXPECT_EQ(window.TimingScene(), "func_ss");
+  EXPECT_NE(window.TimingKpiText().find("WNS 0.1 ns"),
+            std::string::npos);
+  EXPECT_NE(window.TimingKpiText().find(
+                "TNS 0 ns over 0 violating endpoints"),
+            std::string::npos);
+  EXPECT_EQ(window.HistogramLabel(),
+            "Worst-endpoint slacks (setup), worst first: "
+            "showing worst 2 of 2 endpoints (cap 100)");
+  bucket_sum = 0;
+  for (int count : window.HistogramBuckets()) bucket_sum += count;
+  EXPECT_EQ(bucket_sum, 2);
+  // The CTS record holds no func_ss slack for clk.
+  EXPECT_EQ(window.ClockCell(0, 4), "-");
+  ASSERT_EQ(window.GroupRowCount(), 2);
+  EXPECT_EQ(window.GroupCell(0, 2), "0.1");
+  EXPECT_EQ(window.GroupCell(0, 4), "0");
+  EXPECT_NE(window.CoverageText().find(
+                "Coverage: 2 checks, 2 tested, 0 untested"),
+            std::string::npos);
+  EXPECT_EQ(window.CoverageText().find("Unmatched waivers"),
+            std::string::npos);
+  ASSERT_EQ(window.PathRowCount(), 1);
+  EXPECT_EQ(window.PathCell(0, 1), "y1");
+  // Out-of-range selections are ignored.
+  window.SelectTimingScene(7);
+  EXPECT_EQ(window.TimingScene(), "func_ss");
+}
+
+// U11: activating a near-critical paths row runs the locate
+// callback with the row's endpoint (the cross-probe to the
+// Design window's schematic).
+TEST(AnalysisWindow, TimingClosurePathRowLocatesEndpoint) {
+  TimingClosureFixture fixture;
+  fixture.Load();
+  AnalysisWindow window(fixture.view);
+  std::string located;
+  window.SetLocateCallback(
+      [&located](const std::string& endpoint) {
+        located = endpoint;
+      });
+  window.Refresh();
+  window.ActivatePathRow(0);
+  EXPECT_EQ(located, "u_b/D");
+  window.ActivatePathRow(99);
+  EXPECT_EQ(located, "u_b/D");
 }
 
 // F7: the Timing tab appends the Extraction section from

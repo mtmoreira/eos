@@ -54,7 +54,6 @@ if(Qt6_FOUND)
     src/layer_palette_view.cc
     src/layout_view.cc
     src/schematic_diagram.cc
-    src/panels_view.cc
     src/splash_screen.cc
     src/gui_app.cc)
   # The splash logo rides inside the binary via the Qt resource

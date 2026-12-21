@@ -7771,6 +7771,20 @@ std::string ClockNetworkPayload(CommandContext& ctx) {
                  " generates=" +
                  (node.generates.empty() ? std::string("-")
                                          : node.generates);
+      // The per-sink insertion latency (GUI refactor U11):
+      // sink-carrying nodes (a mapped-stage sink pin, an
+      // elaborated-stage leaf or divider sink group) carry
+      // the field, always "-" today. Per-sink latency is a
+      // post-CTS STA result no engine in EOS reports yet
+      // (TritonCTS carries no nanosecond insertion delay and
+      // the STA facade has no clock-pin arrival query), so
+      // the field ships unavailable, matching the clock
+      // line's latency=- convention; the ruling is recorded
+      // in the GUI refactor design's 2026-12-06 addendum.
+      if (node.kind == "sink" || node.kind == "leaf" ||
+          node.kind == "divider") {
+        payload += " latency=-";
+      }
     }
     for (const std::string& note : tree.notes) notes.push_back(note);
     if (entry.sources.size() == 1 && entry.sources.front().empty()) {
@@ -17921,6 +17935,12 @@ void RegisterCoreCommands(CommandRegistry& registry) {
             "no-change",       "min_pulse_width",
         };
         const std::string today = db::TodayUtc();
+        // The per-endpoint slack cap (GUI refactor U11): the
+        // endpoint rows below carry at most this many endpoints
+        // per scene, worst first, and the endpoints summary
+        // line names the cap, so a capped payload never reads
+        // as the whole distribution.
+        static constexpr std::size_t kEndpointSlackCap = 100;
         for (const analysis::SceneResult* result : reported) {
           const std::string& scene = result->scenario.name;
           // Waivers (waiver-model unit): split every class's
@@ -18221,6 +18241,45 @@ void RegisterCoreCommands(CommandRegistry& registry) {
             qor_drc("max_transition", scene_qor->max_transition_check);
             qor_drc("max_capacitance", scene_qor->max_capacitance_check);
             qor_drc("max_fanout", scene_qor->max_fanout_check);
+            // The per-endpoint slacks (GUI refactor U11): the
+            // setup groups' endpoint union by pin, worst slack
+            // per pin (the union_tns by_pin rule), sorted
+            // worst-first and capped, so the Analysis window's
+            // Timing Closure tab can draw the worst-endpoint
+            // slack histogram. The summary line carries the
+            // total, the shown count, and the cap.
+            std::map<std::string, double> endpoints_by_pin;
+            for (const analysis::PathGroupResult& group :
+                 scene_qor->setup_groups) {
+              for (const analysis::EndpointSlack& endpoint :
+                   group.endpoints) {
+                const auto [it, inserted] = endpoints_by_pin.try_emplace(
+                    endpoint.pin, endpoint.slack_ns);
+                if (!inserted) {
+                  it->second = std::min(it->second, endpoint.slack_ns);
+                }
+              }
+            }
+            std::vector<std::pair<std::string, double>> endpoints(
+                endpoints_by_pin.begin(), endpoints_by_pin.end());
+            std::stable_sort(
+                endpoints.begin(), endpoints.end(),
+                [](const std::pair<std::string, double>& a,
+                   const std::pair<std::string, double>& b) {
+                  return a.second < b.second;
+                });
+            const std::size_t endpoints_shown =
+                std::min(endpoints.size(), kEndpointSlackCap);
+            payload += "\nendpoints scene=" + scene +
+                       " check=setup total=" +
+                       std::to_string(endpoints.size()) +
+                       " shown=" + std::to_string(endpoints_shown) +
+                       " cap=" + std::to_string(kEndpointSlackCap);
+            for (std::size_t i = 0; i < endpoints_shown; ++i) {
+              payload += "\nendpoint scene=" + scene +
+                         " check=setup pin=" + endpoints[i].first +
+                         " slack=" + FormatNum(endpoints[i].second);
+            }
           }
           payload += "\nscene=" + scene + " waivers_unmatched=" +
                      WaiverUnmatchedNames(ctx.project.waivers,
